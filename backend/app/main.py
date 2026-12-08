@@ -41,6 +41,7 @@ from app.api import (
     paper,
     pipeline,
     position_policies,
+    reduce_plan,
     regime,
     rps,
     screener,
@@ -745,6 +746,7 @@ app.include_router(ext_pages.router)
 app.include_router(task_registry.router)
 app.include_router(engine_jobs.router)
 app.include_router(financials.router)
+app.include_router(reduce_plan.router)
 app.include_router(stock_analysis.router)
 app.include_router(market_recap.router)
 app.include_router(settings_api.router)
