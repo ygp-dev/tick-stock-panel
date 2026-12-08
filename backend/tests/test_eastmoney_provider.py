@@ -2,7 +2,7 @@
 
 覆盖 2026-12 扩表改造的关键语义:
   - 三表字段按 canonical 名映射, 未被映射的原始列不得漏出
-  - 现金流量表 net_cash_change 由期末-期初现金等价物派生
+  - 现金流量表 net_cash_change 直接取东财 CCE_ADD (期初期末等价物列不可靠)
   - 股本表以 END_DATE 作为 period_end, 且不带 report_type
   - 银行/保险/券商的专用报表回退: 通用表空 → 专用表 → columns=ALL
 """
@@ -77,7 +77,7 @@ def test_income_maps_canonical_columns() -> None:
     assert "INTEREST_INCOME" not in frame.columns
 
 
-def test_cash_flow_derives_net_cash_change() -> None:
+def test_cash_flow_maps_net_cash_change() -> None:
     provider, _ = _provider({
         "RPT_F10_FINANCE_GCASHFLOW": [{
             "SECUCODE": "600519.SH",
@@ -87,6 +87,8 @@ def test_cash_flow_derives_net_cash_change() -> None:
             "NETCASH_INVEST": 25825156841.9,
             "NETCASH_FINANCE": -40316159517.78,
             "CONSTRUCT_LONG_ASSET": 1449998414.96,
+            "CCE_ADD": 69565494580.54,
+            # 通用表这两列常年为空且个别期数值错误, 必须忽略, 不得参与派生
             "END_CASH_EQUIVALENTS": 100.0,
             "BEGIN_CASH_EQUIVALENTS": 60.5,
         }]
@@ -99,8 +101,8 @@ def test_cash_flow_derives_net_cash_change() -> None:
     assert row["net_investing_cash_flow"] == 25825156841.9
     assert row["net_financing_cash_flow"] == -40316159517.78
     assert row["capex"] == 1449998414.96
-    # 派生列, 不得残留中间量
-    assert row["net_cash_change"] == 39.5
+    # 直接取东财 CCE_ADD, 不用期初期末相减
+    assert row["net_cash_change"] == 69565494580.54
     assert "_end_cash" not in frame.columns
     assert "_begin_cash" not in frame.columns
 

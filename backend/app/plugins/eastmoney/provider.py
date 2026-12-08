@@ -129,16 +129,17 @@ _BALANCE_FIELD_MAP: dict[str, str] = {
     "UNASSIGN_RPOFIT": "retained_earnings",
 }
 
-# 现金流量表 (RPT_F10_FINANCE_GCASHFLOW)。net_cash_change 由期末-期初现金等价物
-# 派生: 接口没有直接的「现金净增加额」列, 而这两列都是年初至今的时点余额, 相减
-# 即为本期净增加额, 与报表口径一致。
+# 现金流量表 (RPT_F10_FINANCE_GCASHFLOW)。net_cash_change 直接取东财 CCE_ADD,
+# 与 END_CCE-BEGIN_CCE 恒等, 通用表与银行/保险/券商专用表都提供。
 _CASHFLOW_FIELD_MAP: dict[str, str] = {
     "NETCASH_OPERATE": "net_operating_cash_flow",
     "NETCASH_INVEST": "net_investing_cash_flow",
     "NETCASH_FINANCE": "net_financing_cash_flow",
     "CONSTRUCT_LONG_ASSET": "capex",
-    "END_CASH_EQUIVALENTS": "_end_cash",
-    "BEGIN_CASH_EQUIVALENTS": "_begin_cash",
+    # 东财直接给"现金及现金等价物净增加额", 与 END_CCE-BEGIN_CCE 恒等。
+    # 不要用 END_CASH_EQUIVALENTS/BEGIN_CASH_EQUIVALENTS 相减: 通用表里这两列
+    # 大面积为空且个别期数值明显错误(茅台 2026H1 期初仅 84.7 亿), 派生会误导。
+    "CCE_ADD": "net_cash_change",
 }
 
 # 股本结构 (RPT_F10_EH_EQUITY): 不是财报, 无 REPORT_DATE/NOTICE_DATE,
@@ -159,13 +160,6 @@ def _derive_metrics(_raw: Mapping, row: dict) -> None:
     net_income = row.get("net_income_attributable")
     if ocf is not None and net_income:
         row["ocf_to_net_income"] = ocf / net_income
-
-
-def _derive_cashflow(_raw: Mapping, row: dict) -> None:
-    end_cash = row.pop("_end_cash", None)
-    begin_cash = row.pop("_begin_cash", None)
-    if end_cash is not None and begin_cash is not None:
-        row["net_cash_change"] = end_cash - begin_cash
 
 
 def _derive_none(_raw: Mapping, _row: dict) -> None:
@@ -236,7 +230,6 @@ _TABLE_SPECS: dict[str, _ReportSpec] = {
     "cash_flow": _spec(
         "RPT_F10_FINANCE_GCASHFLOW",
         _CASHFLOW_FIELD_MAP,
-        derive=_derive_cashflow,
         fallback_reports=(
             "RPT_F10_FINANCE_BCASHFLOW",
             "RPT_F10_FINANCE_ICASHFLOW",
