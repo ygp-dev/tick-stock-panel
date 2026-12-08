@@ -1,0 +1,18 @@
+# 东财 F10 — 东方财富数据中心公开财务接口插件 (https://data.eastmoney.com)
+# 纯 HTTP REST 源, 无额外依赖 (runtime: none), 无需 API Key。
+# 只接财务(metrics 主指标表), 不接行情; 财报科目级明细仍回退 fuyao / TickFlow。
+
+name: eastmoney
+display_name: "东财 F10"
+runtime: none
+entry: app.plugins.eastmoney.provider:EastmoneyProvider
+check: app.plugins.eastmoney.provider:availability
+datasets: [financial]
+description: "东方财富 F10 主要财务指标: 单标的可回填约 50 期历史, 覆盖扣非净利润(绝对值/同比)、经营活动现金流净额、资产负债率、营收与净利同比等; 无需 Key, 不接行情与股本。"
+usage_notes:
+  - "单标的一次请求可拉 50 期季报(约 12.5 年), 全市场回填约 6-10 分钟(4 并发, 礼貌限速)"
+  - "只提供 metrics 指标表; 利润表/资产负债表/现金流量表科目明细仍由 fuyao 或 TickFlow 提供, 选中本源不会覆盖已有三表数据"
+  - "财报为年初至今累计口径: 三季报的现金流是 1-9 月合计, 不是单季值"
+install_hint: "无需配置, 选中即可使用。若需更完整的三表科目明细, 财务源仍建议保留 fuyao 或 TickFlow。"
+homepage: "https://data.eastmoney.com/"
+homepage_label: "东方财富数据中心"
