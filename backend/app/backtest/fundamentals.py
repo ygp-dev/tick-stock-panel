@@ -36,6 +36,12 @@ FUNDAMENTAL_FACTORS: dict[str, dict[str, Any]] = {
     "revenue_yoy_latest": {"column": "revenue_yoy", "price_ratio": False},
     "net_income_yoy_latest": {"column": "net_income_yoy", "price_ratio": False},
     "debt_ratio_latest": {"column": "debt_to_asset_ratio", "price_ratio": False},
+    # 扣非与现金流质量 (2026-12-08): 列由东财 F10 补充回填提供, 旧库缺列时
+    # load_fundamental_snapshot 会补 null 列, 因子按"无数据"处理而非报错。
+    "deducted_net_income_yoy_latest": {"column": "deducted_net_income_yoy", "price_ratio": False},
+    "deducted_net_margin_latest": {"column": "deducted_net_margin", "price_ratio": False},
+    "ocf_to_revenue_latest": {"column": "operating_cash_to_revenue", "price_ratio": False},
+    "ocf_to_net_income_latest": {"column": "ocf_to_net_income", "price_ratio": False},
 }
 
 FUNDAMENTAL_FACTOR_NAMES = frozenset(FUNDAMENTAL_FACTORS)
@@ -59,11 +65,17 @@ def load_fundamental_snapshot(data_dir: Path | None) -> pl.DataFrame | None:
     needed = {"symbol", "announce_date"} | {
         spec["column"] for spec in FUNDAMENTAL_FACTORS.values()
     }
-    if not needed.issubset(frame.columns):
-        logger.warning("财务指标快照缺少列: %s", sorted(needed - set(frame.columns)))
+    if not {"symbol", "announce_date"}.issubset(frame.columns):
+        logger.warning("财务指标快照缺少 symbol/announce_date, 视为无财务数据")
         return None
+    # 缺列不整体放弃: 新因子列在未做东财补全的旧库里不存在, 补 null 参与计算,
+    # 该因子产出全 null 由下游按"无数据"剔除, 而不是把整张财务表判为不可用。
+    present = sorted(needed & set(frame.columns))
+    absent = sorted(needed - set(frame.columns))
+    if absent:
+        logger.info("财务指标快照缺少列, 按 null 参与计算: %s", absent)
     snapshot = (
-        frame.select(sorted(needed))
+        frame.select(present)
         .filter(
             pl.col("symbol").is_not_null()
             & pl.col("announce_date").is_not_null()
@@ -73,6 +85,10 @@ def load_fundamental_snapshot(data_dir: Path | None) -> pl.DataFrame | None:
         )
         .sort(["symbol", "_announce"])
     )
+    if absent:
+        snapshot = snapshot.with_columns(
+            [pl.lit(None, dtype=pl.Float64).alias(column) for column in absent]
+        )
     if snapshot.is_empty():
         return None
     return snapshot

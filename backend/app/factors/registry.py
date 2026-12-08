@@ -316,6 +316,23 @@ _CATALOG: tuple[FactorSpec, ...] = (
         "KDJ K值 - D值, 正值代表快线在慢线上方",
         deps=frozenset({"kdj_k", "kdj_d"}),
     ),
+    # --- 财务扩展 (2026-12-08): 扣非与现金流质量。追加在末尾, 不重排前 48 个 ---
+    _financial(
+        "deducted_net_income_yoy_latest", "扣非净利增速(最新公告)",
+        "最新已公告扣非归母净利润同比(%); 剔除一次性损益后的真实盈利变化",
+    ),
+    _financial(
+        "deducted_net_margin_latest", "扣非净利率(最新公告)",
+        "最新已公告扣非净利润 / 营业收入 x 100 (%)",
+    ),
+    _financial(
+        "ocf_to_revenue_latest", "经营现金流营收比(最新公告)",
+        "最新已公告经营活动现金流净额 / 营业收入 (小数); 衡量收入的现金含量",
+    ),
+    _financial(
+        "ocf_to_net_income_latest", "现金流净利比(最新公告)",
+        "最新已公告经营活动现金流净额 / 归母净利润; 大于 1 说明利润有现金支撑",
+    ),
 )
 
 _REGISTRY: dict[str, FactorSpec] = {spec.id: spec for spec in _CATALOG}
