@@ -166,6 +166,43 @@ def sync_table(request: Request, table: str):
     return {"status": "ok", "synced": result}
 
 
+@router.post("/supplement/backfill")
+def supplement_backfill(
+    request: Request,
+    latest_only: bool = False,
+    scope: str = "all",
+    workers: int | None = None,
+):
+    """用东财 F10 补全 metrics 表历史 (与当前选中的财务源无关)。
+
+    latest_only=false (默认): 每标的回填最近 50 期 (≈12.5 年), 全市场约 6-10 分钟;
+    latest_only=true: 只补最新一期, 用于日常刷新;
+    scope=missing 只补本地还没有 metrics 记录的标的。
+
+    补齐的字段: 扣非净利润(绝对值/同比)、经营活动现金流净额、资产负债率,
+    以及营收/净利同比等 canonical 指标; 三表科目明细不动。
+    """
+    capset = request.app.state.capabilities
+    _require_financial(capset)
+    if scope not in ("all", "missing"):
+        raise HTTPException(400, "scope 只能是 all 或 missing")
+    data_dir = request.app.state.repo.store.data_dir
+    from app.services import financial_supplement
+
+    snapshot = financial_supplement.start_backfill(
+        data_dir, latest_only=latest_only, scope=scope, workers=workers
+    )
+    return {"status": "ok", "job": snapshot}
+
+
+@router.get("/supplement/status")
+def supplement_status():
+    """东财补全任务状态 (前端轮询)。无需 FINANCIAL 门控, 与 /status 一致。"""
+    from app.services import financial_supplement
+
+    return financial_supplement.status()
+
+
 class AnalyzeRequest(BaseModel):
     """AI 财务分析请求。"""
     symbol: str
