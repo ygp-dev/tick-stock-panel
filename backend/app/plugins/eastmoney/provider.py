@@ -40,7 +40,9 @@ _DATASETS = ("financial",)
 
 # 单标的回填的历史期数上限 (50 期 = 12.5 年, 也是接口单页上限)
 _HISTORY_PERIODS = MAX_PAGE_SIZE
-_DEFAULT_WORKERS = 4
+# 并发数: 实测单请求 ~0.2s, 4 并发下整体只有 ~2.4 只/秒 (服务端 QPS 限制),
+# 调到 8 能明显提速; 再高容易触发东财风控, 用 TSP_EM_WORKERS 可覆盖
+_DEFAULT_WORKERS = 8
 _DEFAULT_INTERVAL = 0.15
 
 # 东财原始字段 → 本项目 canonical 列名 (与 fuyao/TickFlow 对齐, 便于并集合并)
