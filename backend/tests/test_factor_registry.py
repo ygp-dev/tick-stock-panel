@@ -99,6 +99,12 @@ GOLDEN_COLUMNS: list[dict] = [
     {"id": "position_240d", "label": "一年价格位置", "group": "价格位置", "desc": "收盘价在近240个交易日最低价到最高价之间的位置 (0~1)"},
     {"id": "distance_to_high_240d", "label": "距一年高点", "group": "价格位置", "desc": "收盘价 / 240日最高收盘价 - 1, 接近0代表贴近一年新高"},
     {"id": "kdj_kd_diff", "label": "KDJ K-D差", "group": "趋势", "desc": "KDJ K值 - D值, 正值代表快线在慢线上方"},
+    {"id": "deducted_net_income_yoy_latest", "label": "扣非净利增速(最新公告)", "group": "财务", "desc": "最新已公告扣非归母净利润同比(%); 剔除一次性损益后的真实盈利变化"},
+    {"id": "deducted_net_margin_latest", "label": "扣非净利率(最新公告)", "group": "财务", "desc": "最新已公告扣非净利润 / 营业收入 x 100 (%)"},
+    {"id": "ocf_to_revenue_latest", "label": "经营现金流营收比(最新公告)", "group": "财务", "desc": "最新已公告经营活动现金流净额 / 营业收入 (小数); 衡量收入的现金含量"},
+    {"id": "ocf_to_net_income_latest", "label": "现金流净利比(最新公告)", "group": "财务", "desc": "最新已公告经营活动现金流净额 / 归母净利润; 大于 1 说明利润有现金支撑"},
+    {"id": "reduce_plan_active", "label": "减持计划执行中", "group": "事件", "desc": "当日是否处于某笔股东减持计划的执行期内 (公告后第 15 个交易日起算, 1/0); 区间外为 0, 未采集覆盖期为 null"},
+    {"id": "reduce_plan_count_active", "label": "在执行减持计划数", "group": "事件", "desc": "当日仍然有效的减持计划条数 (0/1/2...); 多位股东同时减持代表更强的供给压力"},
 ]
 
 GOLDEN_VIRTUAL_DEPS: dict[str, frozenset[str]] = {
@@ -230,14 +236,18 @@ def test_scoring_warmup_snapshot() -> None:
 
 def test_catalog_counts_and_kinds() -> None:
     specs = all_factors()
-    assert len(specs) == 77
-    assert len({spec.id for spec in specs}) == 77  # id 唯一
+    assert len(specs) == 83
+    assert len({spec.id for spec in specs}) == 83  # id 唯一
     virtual = [spec for spec in specs if spec.kind == "virtual"]
     assert len(virtual) == 52  # ma/ema 10 + 原有 26 + 扩充批次 16
-    financial = [spec for spec in specs if spec.pit]
-    assert len(financial) == 7
-    assert all(spec.pit_source == "financial_announce" for spec in financial)
+    # 点时财务因子: pit_source=financial_announce (公告日门控 + 前向填充)
+    financial = [spec for spec in specs if spec.pit_source == "financial_announce"]
+    assert len(financial) == 11
     assert all(spec.asset_types == frozenset({"stock"}) for spec in financial)
+    # 区间事件因子: pit_source=event_announce (执行期命中, 区间外归零)
+    events = [spec for spec in specs if spec.pit_source == "event_announce"]
+    assert len(events) == 2
+    assert all(spec.asset_types == frozenset({"stock"}) for spec in events)
 
 
 def test_mining_schedule_order_prefix_unchanged() -> None:
@@ -261,8 +271,8 @@ def test_get_factor_and_dependencies() -> None:
 def test_asset_type_filter() -> None:
     stock = all_factors(asset_type="stock")
     etf = all_factors(asset_type="etf")
-    assert len(stock) == 77
-    assert len(etf) == 70  # 财务 7 项仅股票
+    assert len(stock) == 83
+    assert len(etf) == 70  # 点时财务 11 项 + 区间事件 2 项 仅股票
 
 
 def test_register_factor_rejects_duplicate() -> None:
@@ -309,7 +319,7 @@ def test_factors_api_contract() -> None:
     assert response.status_code == 200
     payload = response.json()
     factors = payload["factors"]
-    assert len(factors) == 77
+    assert len(factors) == 83
     first = factors[0]
     assert first["id"] == "momentum_5d"
     assert first["kind"] == "base"

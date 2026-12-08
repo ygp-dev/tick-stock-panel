@@ -248,6 +248,15 @@ class StrategyDependencyResolver:
         required_features.update(_basic_filter_dependencies(basic_filter))
         filter_features, filter_resolved = _filter_dependencies(strategy, params)
         required_features.update(filter_features)
+        # 叠加条件 (overlay_filter) 引用的点时财务/事件列必须并入特征计划:
+        # _prepare_panel_features 只挂 feature_plan 点名的列, 漏了就要等到
+        # _overlay_panel_mask 才报"缺失列"(pb_latest 这类老因子同样受影响)。
+        # 该辅助函数为矩阵路径而写(字符串字段直接抛错), 面板路径支持字符串扩展列的
+        # contains, 因此这里吞掉 ValueError 而不是让策略跑不起来。
+        try:
+            overlay_fields = _overlay_numeric_fields(overrides)
+        except ValueError:
+            overlay_fields = set()
         embedded_signals = {
             feature
             for feature in required_features
@@ -313,10 +322,10 @@ class StrategyDependencyResolver:
             full_feature_fallback=full_fallback,
             execution_backend=strategy.execution_backend,
             fundamental_columns=frozenset(
-                required_features & FUNDAMENTAL_FACTOR_NAMES
+                (required_features | overlay_fields) & FUNDAMENTAL_FACTOR_NAMES
             ),
             event_columns=frozenset(
-                required_features & EVENT_FACTOR_NAMES
+                (required_features | overlay_fields) & EVENT_FACTOR_NAMES
             ),
         )
 
@@ -384,10 +393,10 @@ class StrategyDependencyResolver:
             full_feature_fallback=False,
             execution_backend="matrix_native",
             fundamental_columns=frozenset(
-                required_features & FUNDAMENTAL_FACTOR_NAMES
+                (required_features | overlay_fields) & FUNDAMENTAL_FACTOR_NAMES
             ),
             event_columns=frozenset(
-                required_features & EVENT_FACTOR_NAMES
+                (required_features | overlay_fields) & EVENT_FACTOR_NAMES
             ),
         )
 
