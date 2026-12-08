@@ -97,24 +97,30 @@ def reduce_plan_overview(request: Request, limit: int = 20):
     active = frame.filter(
         (pl.col("plan_start") <= today) & (pl.col("plan_end") >= today)
     )
-    recent = (
-        frame.sort("announce_date", descending=True)
-        .head(max(1, min(limit, 200)))
-        .select(["symbol", "announce_date", "plan_start", "plan_end", "title"])
-    )
-    return {
-        "available": True,
-        "rows": frame.height,
-        "symbols": int(frame["symbol"].n_unique()) if frame.height else 0,
-        "meta": meta,
-        "active_today": active.height,
-        "recent": [
+    cols = ["symbol", "announce_date", "plan_start", "plan_end", "title"]
+    size = max(1, min(limit, 500))
+    recent = frame.sort("announce_date", descending=True).head(size).select(cols)
+    # 在执行中的明细: 按结束日升序 —— 最先到期的排在前面, 供给压力更紧迫
+    active_rows = active.sort("plan_end").head(size).select(cols)
+
+    def _serialize(df: pl.DataFrame) -> list[dict]:
+        return [
             {
                 **row,
                 "announce_date": str(row["announce_date"]),
                 "plan_start": str(row["plan_start"]),
                 "plan_end": str(row["plan_end"]),
             }
-            for row in recent.to_dicts()
-        ],
+            for row in df.to_dicts()
+        ]
+
+    return {
+        "available": True,
+        "rows": frame.height,
+        "symbols": int(frame["symbol"].n_unique()) if frame.height else 0,
+        "meta": meta,
+        "active_today": active.height,
+        "active_symbols": int(active["symbol"].n_unique()) if active.height else 0,
+        "active": _serialize(active_rows),
+        "recent": _serialize(recent),
     }
