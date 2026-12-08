@@ -22,6 +22,11 @@ from app.backtest.factor import (
     FactorBacktestService,
     FactorBatchConfig,
 )
+from app.backtest.events import (
+    EVENT_FACTOR_NAMES,
+    attach_event_factors,
+    load_event_snapshots,
+)
 from app.backtest.fundamentals import (
     FUNDAMENTAL_FACTOR_NAMES,
     attach_fundamental_factors,
@@ -377,6 +382,18 @@ def _load_compact_factor_panel(
             raw,
             load_fundamental_snapshot(data_dir),
             fundamental_names,
+        )
+    event_names = sorted(required & EVENT_FACTOR_NAMES)
+    if event_names:
+        data_dir = getattr(
+            getattr(getattr(factor_service.engine, "repo", None), "store", None),
+            "data_dir",
+            None,
+        )
+        raw = attach_event_factors(
+            raw,
+            load_event_snapshots(data_dir),
+            event_names,
         )
 
     symbol = pl.col("symbol")

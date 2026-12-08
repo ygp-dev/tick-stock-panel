@@ -402,6 +402,17 @@ class BacktestEngine:
         financials = load_fundamental_snapshot(
             self.repo.store.data_dir if self.repo is not None else None,
         ) if fundamental_names else None
+        event_names = sorted(
+            getattr(feature_plan, "event_columns", frozenset()) or frozenset()
+        )
+        if event_names:
+            from app.backtest.events import load_event_snapshots
+
+            events = load_event_snapshots(
+                self.repo.store.data_dir if self.repo is not None else None,
+            )
+        else:
+            events = None
         instruments = (
             self.repo.get_instruments_asset(asset_type)
             if self.repo is not None
@@ -427,19 +438,26 @@ class BacktestEngine:
             return self._prepare_panel_features(
                 raw, feature_plan, instruments, historical_shares, financials,
                 attach_extensions=evidence is None,
+                events=events,
             )
 
         if evidence is not None:
-            evidence.capture_panel(df, prepare, {
+            auxiliaries = {
                 "instruments": instruments, "historical_shares": historical_shares,
                 "financial_announcements": financials,
-            })
+            }
+            # 事件日历按数据集逐张固定, 复算时不再重新读盘
+            for dataset, snapshot in (events or {}).items():
+                auxiliaries[f"event_calendar_{dataset}"] = snapshot.frame
+            evidence.capture_panel(df, prepare, auxiliaries)
         return prepare(df)
 
     @staticmethod
     def _prepare_panel_features(
-        df, feature_plan, instruments, historical_shares, financials, *, attach_extensions=True,
+        df, feature_plan, instruments, historical_shares, financials, *,
+        attach_extensions=True, events=None,
     ):
+        from app.backtest.events import attach_event_factors
         from app.backtest.fundamentals import attach_fundamental_factors
         from app.indicators.pipeline import (
             compute_indicators,
@@ -450,6 +468,9 @@ class BacktestEngine:
         fundamental_names = sorted(getattr(feature_plan, "fundamental_columns", ()) or ())
         if fundamental_names:
             df = attach_fundamental_factors(df, financials, fundamental_names)
+        event_names = sorted(getattr(feature_plan, "event_columns", ()) or ())
+        if event_names:
+            df = attach_event_factors(df, events, event_names)
         matrix_native = feature_plan.execution_backend == "matrix_native"
         if not matrix_native:
             df = compute_indicators(df, needed=set(feature_plan.indicator_columns))
@@ -617,6 +638,7 @@ class BacktestEngine:
         )
 
     def _attach_market_fields(self, market, feature_plan, ext_wanted):
+        from app.backtest.events import attach_matrix_event_fields
         from app.backtest.fundamentals import attach_matrix_fundamental_fields
 
         fundamental_names = sorted(
@@ -629,6 +651,17 @@ class BacktestEngine:
                 market,
                 self.repo.store.data_dir if self.repo is not None else None,
                 fundamental_names,
+                evidence=self._evidence,
+            )
+        event_names = sorted(
+            getattr(feature_plan, "event_columns", frozenset()) or frozenset()
+        )
+        if event_names:
+            # 区间事件因子同样不落盘: 矩阵加载后按执行期命中附加字段。
+            market = attach_matrix_event_fields(
+                market,
+                self.repo.store.data_dir if self.repo is not None else None,
+                event_names,
                 evidence=self._evidence,
             )
         if ext_wanted:

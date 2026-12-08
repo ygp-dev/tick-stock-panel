@@ -30,6 +30,7 @@ from app.backtest.engine import (
     history_load_start,
 )
 from app.backtest.entry_inputs import EntryFilters, EntryInputData
+from app.backtest.events import EVENT_FACTOR_NAMES
 from app.backtest.fundamentals import FUNDAMENTAL_FACTOR_NAMES
 from app.backtest.matrix import (
     MarketDataMatrix,
@@ -129,6 +130,8 @@ class ResolvedFeaturePlan:
     execution_backend: str = "polars_expr"
     # 财务因子列不落 enriched 存储, 由 engine 在加载口按公告日门控附加。
     fundamental_columns: frozenset[str] = frozenset()
+    # 区间型事件因子列 (如减持计划执行期), 同样不落 enriched 存储, 由 engine 附加。
+    event_columns: frozenset[str] = frozenset()
 
 
 def _merge_resolved_feature_plans(
@@ -157,6 +160,7 @@ def _merge_resolved_feature_plans(
         full_feature_fallback=any(plan.full_feature_fallback for plan in plans),
         execution_backend=backends.pop(),
         fundamental_columns=_union("fundamental_columns"),
+        event_columns=_union("event_columns"),
     )
 
 
@@ -311,6 +315,9 @@ class StrategyDependencyResolver:
             fundamental_columns=frozenset(
                 required_features & FUNDAMENTAL_FACTOR_NAMES
             ),
+            event_columns=frozenset(
+                required_features & EVENT_FACTOR_NAMES
+            ),
         )
 
     @staticmethod
@@ -378,6 +385,9 @@ class StrategyDependencyResolver:
             execution_backend="matrix_native",
             fundamental_columns=frozenset(
                 required_features & FUNDAMENTAL_FACTOR_NAMES
+            ),
+            event_columns=frozenset(
+                required_features & EVENT_FACTOR_NAMES
             ),
         )
 
@@ -1711,7 +1721,7 @@ class StrategyBacktestService:
                 required_columns = (
                     set(feature_plan.base_columns) | set(feature_plan.instrument_columns)
                     | set(feature_plan.signal_columns) | set(feature_plan.indicator_columns)
-                    | set(feature_plan.fundamental_columns)
+                    | set(feature_plan.fundamental_columns) | set(feature_plan.event_columns)
                 )
                 missing_columns = required_columns - prepared_panel.columns
                 if missing_columns:

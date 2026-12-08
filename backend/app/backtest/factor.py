@@ -19,6 +19,11 @@ import polars as pl
 
 from app.backtest import stats_v2
 from app.backtest.engine import BacktestEngine, history_load_start
+from app.backtest.events import (
+    EVENT_FACTOR_NAMES,
+    attach_event_factors,
+    load_event_snapshots,
+)
 from app.backtest.fundamentals import (
     FUNDAMENTAL_FACTOR_NAMES,
     attach_fundamental_factors,
@@ -220,6 +225,12 @@ class FactorBacktestService:
                 "本地没有财务数据: 请先在数据页同步财务数据后再使用财务因子",
             )
 
+        if config.factor_name in EVENT_FACTOR_NAMES and self._events_missing():
+            return self._error_result(
+                config, run_id, t0,
+                "本地没有事件数据: 请先在数据页同步减持计划后再使用事件因子",
+            )
+
         trading_dates = self._global_trading_dates(config)
         self._assert_data_generation(config.asset_type, generation)
         panel = self._attach_shared_next_return(
@@ -300,6 +311,10 @@ class FactorBacktestService:
             any(name in FUNDAMENTAL_FACTOR_NAMES for name in factor_names)
             and self._fundamentals_missing()
         )
+        events_missing = (
+            any(name in EVENT_FACTOR_NAMES for name in factor_names)
+            and self._events_missing()
+        )
         items: list[FactorBatchItem] = []
         for factor_name in factor_names:
             item_t0 = time.perf_counter()
@@ -325,6 +340,15 @@ class FactorBacktestService:
                     group=str(meta.get("group", "")),
                     elapsed_ms=round((time.perf_counter() - item_t0) * 1000, 1),
                     error="本地没有财务数据: 请先在数据页同步财务数据后再使用财务因子",
+                ))
+                continue
+            if factor_name in EVENT_FACTOR_NAMES and events_missing:
+                items.append(FactorBatchItem(
+                    factor_name=factor_name,
+                    label=str(meta.get("label", factor_name)),
+                    group=str(meta.get("group", "")),
+                    elapsed_ms=round((time.perf_counter() - item_t0) * 1000, 1),
+                    error="本地没有事件数据: 请先在数据页同步减持计划后再使用事件因子",
                 ))
                 continue
             try:
@@ -407,6 +431,9 @@ class FactorBacktestService:
     def _fundamentals_missing(self) -> bool:
         return load_fundamental_snapshot(self._fundamentals_data_dir()) is None
 
+    def _events_missing(self) -> bool:
+        return not load_event_snapshots(self._fundamentals_data_dir())
+
     def _fundamentals_data_dir(self) -> Path | None:
         repo = getattr(self.engine, "repo", None)
         return getattr(getattr(repo, "store", None), "data_dir", None)
@@ -462,6 +489,14 @@ class FactorBacktestService:
                 panel,
                 load_fundamental_snapshot(self._fundamentals_data_dir()),
                 fundamental_names,
+            )
+        event_names = sorted(required & EVENT_FACTOR_NAMES)
+        if event_names:
+            # 区间事件因子: 执行期命中, 区间外归零, 未采集覆盖期为 null。
+            panel = attach_event_factors(
+                panel,
+                load_event_snapshots(self._fundamentals_data_dir()),
+                event_names,
             )
         missing = set(factor_names) - set(panel.columns)
         if missing:

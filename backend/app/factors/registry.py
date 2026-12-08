@@ -23,7 +23,7 @@ from typing import Literal
 Kind = Literal["base", "virtual", "composite", "custom"]
 Direction = Literal["high", "low", "none"]
 Unit = Literal["ratio", "pct", "score", "count", "days", "currency", "none"]
-PitSource = Literal["financial_announce", "share_capital_announce", "none"]
+PitSource = Literal["financial_announce", "share_capital_announce", "event_announce", "none"]
 Stability = Literal["stable", "experimental", "deprecated"]
 
 _ALL_ASSETS = frozenset({"stock", "etf"})
@@ -89,6 +89,15 @@ def _financial(fid: str, label: str, desc: str) -> FactorSpec:
     return FactorSpec(
         id=fid, label=label, group="财务", formula_text=desc,
         kind="base", pit=True, pit_source="financial_announce", asset_types=_STOCK_ONLY,
+    )
+
+
+def _event(fid: str, label: str, desc: str, *, unit: Unit = "none") -> FactorSpec:
+    """区间型事件因子: 事件只在执行期 [公告日+1, 结束日] 内成立, 区间外归零。"""
+    return FactorSpec(
+        id=fid, label=label, group="事件", formula_text=desc,
+        kind="base", pit=True, pit_source="event_announce",
+        asset_types=_STOCK_ONLY, unit=unit,
     )
 
 
@@ -332,6 +341,17 @@ _CATALOG: tuple[FactorSpec, ...] = (
     _financial(
         "ocf_to_net_income_latest", "现金流净利比(最新公告)",
         "最新已公告经营活动现金流净额 / 归母净利润; 大于 1 说明利润有现金支撑",
+    ),
+    # --- 事件 (区间型, 仅股票; 2026-12-08): 减持计划执行期 ---
+    _event(
+        "reduce_plan_active", "减持计划执行中",
+        "当日是否处于某笔股东减持计划的执行期内 (公告后第 15 个交易日起算, 1/0); "
+        "区间外为 0, 未采集覆盖期为 null",
+    ),
+    _event(
+        "reduce_plan_count_active", "在执行减持计划数",
+        "当日仍然有效的减持计划条数 (0/1/2...); 多位股东同时减持代表更强的供给压力",
+        unit="count",
     ),
 )
 
