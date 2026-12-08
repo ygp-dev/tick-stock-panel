@@ -153,19 +153,27 @@ class EastmoneyClient:
         report_date: str | None = None,
         page: int = 1,
         page_size: int = MAX_PAGE_SIZE,
+        report_name: str = _REPORT_NAME,
+        columns: tuple[str, ...] = F10_COLUMNS,
+        sort_column: str = "REPORT_DATE",
     ) -> tuple[list[dict], int]:
-        """拉一页, 返回 (行列表, 总页数)。"""
+        """拉一页, 返回 (行列表, 总页数)。
+
+        report_name/columns/sort_column 可替换: 三张报表 (GINCOME/GBALANCE/
+        GCASHFLOW) 与股本 (RPT_F10_EH_EQUITY) 共用同一套分页逻辑, 只是报表名、
+        列白名单和时间列不同 —— 股本表没有 REPORT_DATE, 排序键是 END_DATE。
+        """
         filters: list[str] = []
         if secucode:
             filters.append(f'(SECUCODE="{secucode}")')
         if report_date:
-            filters.append(f"(REPORT_DATE='{report_date}')")
+            filters.append(f"({sort_column}='{report_date}')")
         params: dict[str, Any] = {
-            "reportName": _REPORT_NAME,
-            "columns": ",".join(F10_COLUMNS),
+            "reportName": report_name,
+            "columns": ",".join(columns),
             "pageNumber": page,
             "pageSize": min(page_size, MAX_PAGE_SIZE),
-            "sortColumns": "REPORT_DATE",
+            "sortColumns": sort_column,
             "sortTypes": -1,
         }
         if filters:
@@ -195,6 +203,40 @@ class EastmoneyClient:
         """单标的最新一期 (只 1 行; 未披露时返回空列表)。"""
         batch, _ = self._page(secucode=secucode, page=1, page_size=1)
         return batch[:1]
+
+    def history(
+        self,
+        secucode: str,
+        *,
+        report_name: str,
+        columns: tuple[str, ...],
+        sort_column: str = "REPORT_DATE",
+        limit: int = MAX_PAGE_SIZE,
+    ) -> list[dict]:
+        """任意报表的单标的历史行, 按时间列倒序, 最多 limit 条。
+
+        与 metrics_history 同一套翻页逻辑, 供三张报表与股本表复用。limit <= 50
+        时只发一次请求 (pageSize=limit), 保证单标的回填的请求数与 metrics 一致。
+        """
+        rows: list[dict] = []
+        page = 1
+        while len(rows) < limit:
+            want = min(limit - len(rows), MAX_PAGE_SIZE)
+            batch, pages = self._page(
+                secucode=secucode,
+                page=page,
+                page_size=want,
+                report_name=report_name,
+                columns=columns,
+                sort_column=sort_column,
+            )
+            if not batch:
+                break
+            rows.extend(batch)
+            if page >= max(pages, 1) or len(batch) < want:
+                break
+            page += 1
+        return rows[:limit]
 
     def iter_metrics_by_report_date(
         self, report_date: str, *, page_size: int = MAX_PAGE_SIZE

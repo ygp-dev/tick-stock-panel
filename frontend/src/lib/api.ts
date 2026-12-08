@@ -147,6 +147,55 @@ export interface FinancialStatus {
   syncing?: boolean
 }
 
+/** 东财补充回填任务状态 (后端 financial_supplement.status()) */
+export interface FinancialSupplementState {
+  state: 'idle' | 'running' | 'succeeded' | 'failed'
+  scope: string
+  tables: string[]
+  current_table: string
+  tables_done: number
+  tables_total: number
+  latest_only: boolean
+  total: number
+  done: number
+  symbols_with_data: number
+  rows_fetched: number
+  rows_written: number
+  started_at: string | null
+  finished_at: string | null
+  message: string
+  error: string | null
+}
+
+/** 减持计划概览 (GET /api/reduce-plan/overview) */
+export interface ReducePlanItem {
+  symbol: string
+  announce_date: string
+  plan_start: string
+  plan_end: string
+  title: string
+}
+
+export interface ReducePlanOverview {
+  available: boolean
+  rows: number
+  symbols: number
+  meta: {
+    dataset?: string
+    coverage_start?: string
+    coverage_end?: string
+    synced_at?: string
+    rows?: number
+    symbols?: number
+    window_rule?: { start?: string; end?: string }
+  } | null
+  active_today: number
+  active_symbols?: number
+  /** 今日仍在执行的明细 (按 plan_end 升序) */
+  active?: ReducePlanItem[]
+  recent: ReducePlanItem[]
+}
+
 export interface FinancialMetricRecord {
   symbol?: string
   period_end: string
@@ -165,6 +214,14 @@ export interface FinancialMetricRecord {
   net_income_yoy?: number | null
   operating_cash_to_revenue?: number | null
   inventory_turnover?: number | null
+  /** 东财 F10 补充字段 (2026-12) */
+  deducted_net_income?: number | null
+  deducted_net_income_yoy?: number | null
+  deducted_net_margin?: number | null
+  net_operating_cash_flow?: number | null
+  ocf_to_net_income?: number | null
+  revenue?: number | null
+  net_income_attributable?: number | null
   [key: string]: any
 }
 
@@ -173,11 +230,22 @@ export interface FinancialIncomeRecord {
   period_end: string
   announce_date?: string | null
   revenue?: number | null
+  operating_income?: number | null
   operating_cost?: number | null
   operating_profit?: number | null
   total_profit?: number | null
   net_income?: number | null
   net_income_attributable?: number | null
+  /** 扣非归母净利润 (东财 DEDUCT_PARENT_NETPROFIT); 旧源曾用 net_income_deducted */
+  deducted_net_income?: number | null
+  net_income_deducted?: number | null
+  selling_expense?: number | null
+  admin_expense?: number | null
+  rd_expense?: number | null
+  financial_expense?: number | null
+  non_operating_income?: number | null
+  non_operating_expense?: number | null
+  income_tax?: number | null
   basic_eps?: number | null
   diluted_eps?: number | null
   [key: string]: any
@@ -4731,6 +4799,48 @@ export const api = {
     request<{ data: FinancialSharesRecord[] }>(
       `/api/financials/shares${symbol ? `?symbol=${encodeURIComponent(symbol)}` : ''}`,
     ),
+
+  /** 东财 F10 补充回填 (后台线程, 立即返回任务快照)。tables 为空时默认 metrics。 */
+  financialSupplementBackfill: (opts: {
+    tables?: string[]; latestOnly?: boolean; scope?: 'all' | 'missing'
+  } = {}) => {
+    const params = new URLSearchParams()
+    if (opts.tables?.length) params.set('tables', opts.tables.join(','))
+    if (opts.latestOnly) params.set('latest_only', 'true')
+    if (opts.scope) params.set('scope', opts.scope)
+    const qs = params.toString()
+    return request<{ status: string; job: FinancialSupplementState }>(
+      `/api/financials/supplement/backfill${qs ? `?${qs}` : ''}`, { method: 'POST' },
+    )
+  },
+
+  /** 补充回填任务状态 (前端轮询) */
+  financialSupplementStatus: () =>
+    request<FinancialSupplementState>('/api/financials/supplement/status'),
+
+  // ===== 减持计划 (区间型事件) =====
+  reducePlanOverview: (limit = 20) =>
+    request<ReducePlanOverview>(`/api/reduce-plan/overview?limit=${limit}`),
+
+  reducePlanStatus: () =>
+    request<{
+      state: string; start: string | null; end: string | null
+      months_total: number; months_done: number; announcements_seen: number
+      plans_found: number; terminations_found: number; rows: number
+      started_at: string | null; finished_at: string | null
+      message: string; error: string | null
+    }>('/api/reduce-plan/status'),
+
+  /** 触发减持公告回填 (后台线程, 立即返回) */
+  reducePlanSync: (start?: string, end?: string) => {
+    const params = new URLSearchParams()
+    if (start) params.set('start', start)
+    if (end) params.set('end', end)
+    const qs = params.toString()
+    return request<{ status: string }>(
+      `/api/reduce-plan/sync${qs ? `?${qs}` : ''}`, { method: 'POST' },
+    )
+  },
 
   /** 触发财务数据同步(后台异步执行,接口立即返回 started 状态) */
   financialSync: (table: string) =>

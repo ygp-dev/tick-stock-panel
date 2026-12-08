@@ -32,11 +32,14 @@ const FINANCIAL_ALL_FIELDS = [
   'eps_basic', 'eps_diluted', 'bps', 'ocfps', 'roe', 'roe_diluted', 'roa',
   'gross_margin', 'net_margin', 'debt_to_asset_ratio', 'revenue_yoy',
   'net_income_yoy', 'operating_cash_to_revenue', 'inventory_turnover',
+  // metrics: 东财 F10 补充口径 (扣非 / 现金流质量)
+  'deducted_net_income_yoy', 'deducted_net_margin', 'ocf_to_net_income',
   // income: 利润表
-  'revenue', 'operating_cost', 'operating_profit', 'selling_expense',
+  'revenue', 'operating_income', 'operating_cost', 'operating_profit', 'selling_expense',
   'admin_expense', 'rd_expense', 'financial_expense', 'non_operating_income',
   'non_operating_expense', 'total_profit', 'income_tax', 'net_income',
-  'net_income_attributable', 'net_income_deducted', 'basic_eps', 'diluted_eps',
+  'net_income_attributable', 'net_income_deducted', 'deducted_net_income',
+  'basic_eps', 'diluted_eps',
   // balance_sheet: 资产负债表
   'total_assets', 'total_current_assets', 'total_non_current_assets',
   'cash_and_equivalents', 'accounts_receivable', 'inventory', 'fixed_assets',
@@ -116,8 +119,13 @@ const FIELD_LABELS: Record<string, string> = {
   net_income_yoy: '净利润同比增长 (%)',
   operating_cash_to_revenue: '经营现金/营收 (%)',
   inventory_turnover: '存货周转率',
+  // 财务 metrics: 东财 F10 补充口径
+  deducted_net_income_yoy: '扣非净利润同比 (%)',
+  deducted_net_margin: '扣非净利率 (%)',
+  ocf_to_net_income: '经营现金流/净利润',
   // 财务 income (金额:元)
   revenue: '营业收入 (元)',
+  operating_income: '营业收入-主营 (元)',
   operating_cost: '营业成本 (元)',
   operating_profit: '营业利润 (元)',
   selling_expense: '销售费用 (元)',
@@ -131,6 +139,7 @@ const FIELD_LABELS: Record<string, string> = {
   net_income: '净利润 (元)',
   net_income_attributable: '归母净利润 (元)',
   net_income_deducted: '扣非净利润 (元)',
+  deducted_net_income: '扣非净利润 (东财口径, 元)',
   basic_eps: '基本每股收益 (元)',
   diluted_eps: '稀释每股收益 (元)',
   // 财务 balance_sheet (金额:元)

@@ -171,16 +171,20 @@ def supplement_backfill(
     request: Request,
     latest_only: bool = False,
     scope: str = "all",
+    tables: str = "metrics",
     workers: int | None = None,
 ):
-    """用东财 F10 补全 metrics 表历史 (与当前选中的财务源无关)。
+    """用东财 F10 补全财务表历史 (与当前选中的财务源无关)。
 
-    latest_only=false (默认): 每标的回填最近 50 期 (≈12.5 年), 全市场约 6-10 分钟;
+    tables: 逗号分隔, 可选 metrics / income / balance_sheet / cash_flow / shares,
+            默认 metrics (向后兼容)。五表全量约半小时。
+    latest_only=false (默认): 每标的回填最近 50 期 (≈12.5 年);
     latest_only=true: 只补最新一期, 用于日常刷新;
-    scope=missing 只补本地还没有 metrics 记录的标的。
+    scope=missing 只补本地还没有记录的标的 (多表时要求所有目标表都缺)。
 
     补齐的字段: 扣非净利润(绝对值/同比)、经营活动现金流净额、资产负债率,
-    以及营收/净利同比等 canonical 指标; 三表科目明细不动。
+    以及营收/净利同比等 canonical 指标; 指定 income/balance_sheet/cash_flow
+    时同时回填三表科目明细。
     """
     capset = request.app.state.capabilities
     _require_financial(capset)
@@ -189,8 +193,15 @@ def supplement_backfill(
     data_dir = request.app.state.repo.store.data_dir
     from app.services import financial_supplement
 
+    table_list = [part.strip() for part in tables.split(",") if part.strip()]
+    unknown = [t for t in table_list if t not in financial_supplement.SUPPORTED_TABLES]
+    if unknown:
+        raise HTTPException(
+            400,
+            f"不支持的表 {unknown}, 可选: {list(financial_supplement.SUPPORTED_TABLES)}",
+        )
     snapshot = financial_supplement.start_backfill(
-        data_dir, latest_only=latest_only, scope=scope, workers=workers
+        data_dir, tables=table_list, latest_only=latest_only, scope=scope, workers=workers
     )
     return {"status": "ok", "job": snapshot}
 
