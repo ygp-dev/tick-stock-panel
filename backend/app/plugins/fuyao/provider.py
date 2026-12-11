@@ -65,6 +65,38 @@ _SH_MS = 28_800_000
 _HIST_MAX_SPAN_MS = 3650 * 86_400_000  # historical 单次窗口上限 10 年, 超出由本层分片
 _HIST_INTERVAL_S = 0.12  # 单标的请求节流(实测 200+ 连发未触发 4001 限频)
 _FINANCIAL_HISTORY_PERIODS = 8  # 财务首装全量历史: 最近 8 期季报(约 2 年)
+
+# 「命中即止损」的上游错误标记: 日配额耗尽 / 鉴权失效属于全局性失败, 与单只标的
+# 无关, 继续逐只请求既拿不到数据, 又要按 _HIST_INTERVAL_S 的节流空转十几分钟
+# (2026-12-08 全量同步就是这样: 16:51 起每只都 code=4001 daily_limited, 仍一路
+# 打到 5896 只)。这里只匹配"配额/额度"语义, 不匹配泛化的 rate limit —— 短时
+# 限频是单请求级别的, 应当跳过该标的继续, 不能整轮中止。
+_FATAL_UPSTREAM_MARKERS = (
+    "quota",
+    "daily_limited",
+    "超出配额",
+    "配额已",
+    "额度不足",
+)
+
+
+def _is_fatal_upstream_error(err: Exception) -> bool:
+    """上游错误是否为「继续请求也没用」的全局性失败 (日配额耗尽/鉴权)。"""
+    text = f"{err} {getattr(err, 'api_message', '') or ''}".lower()
+    return any(marker in text for marker in _FATAL_UPSTREAM_MARKERS)
+
+
+def _raise_if_fatal_upstream(err: Exception, *, what: str, done: int, total: int) -> None:
+    """配额/鉴权耗尽时立即抛出, 让整轮同步早点失败, 而不是逐只空转。"""
+    if not _is_fatal_upstream_error(err):
+        return
+    logger.error(
+        "扶摇 %s 中止: 上游配额/鉴权不可用 (已尝试 %d/%d 只) — %s",
+        what, done, total, err,
+    )
+    raise err
+
+
 _VALUATION_BATCH = 100  # 估值/价格快照端点单次上限 100 只
 # 项目财务表名 → 扶摇报表端点名
 _STATEMENT_ENDPOINTS = {
@@ -1002,6 +1034,7 @@ class FuyaoProvider:
             try:
                 rows = client.financial_statements(stmt, sym, limit=limit)
             except FuyaoError as e:
+                _raise_if_fatal_upstream(e, what=f"财务 {stmt}", done=i + 1, total=len(symbols))
                 logger.warning("扶摇财务 %s %s 失败: %s", stmt, sym, e)
                 continue
             for r in rows:
@@ -1031,6 +1064,7 @@ class FuyaoProvider:
             try:
                 rows = client.financial_statements("income", sym, limit=1)
             except FuyaoError as e:
+                _raise_if_fatal_upstream(e, what="财务 income(反查披露期)", done=i + 1, total=len(symbols))
                 logger.warning("扶摇财务 income %s 失败: %s", sym, e)
                 continue
             if rows:

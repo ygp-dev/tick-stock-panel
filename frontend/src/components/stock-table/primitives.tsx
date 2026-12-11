@@ -6,10 +6,11 @@
  * kline 数据、信号提取）的列由各页面的 renderCell 自行处理。
  *
  * 口径与原 ScreenerTable 对齐（已和自选页校准过）：amplitude 用 *100、annual_vol/
- * 财务率类用 fmtPct、kdj 用 toFixed(1)、vol_ma 用 fmtBigNum 等。
+ * 动量类用 fmtPct（小数量纲）；财务率类字段后端直接给百分数（8.76 即 8.76%），
+ * 必须用 fmtPctPoint 补 % 号，不能再 ×100；kdj 用 toFixed(1)、vol_ma 用 fmtBigNum 等。
  */
 import type { ReactNode } from 'react'
-import { fmtPrice, fmtPct, fmtBigNum, fmtVolume, priceColorClass, cnDateFromUtc, pricePrecision } from '@/lib/format'
+import { fmtPrice, fmtPct, fmtPctPoint, fmtBigNum, fmtVolume, priceColorClass, cnDateFromUtc, pricePrecision } from '@/lib/format'
 import type { ColumnConfig } from '@/lib/list-columns'
 import { getSortValue, NUM_CELL_CLASS } from '@/lib/stock-table'
 import { resolveDisplayValue, displayToneClass, parseComputedTemplate, computedPartValue, resolveComputedPart } from '@/lib/column-display'
@@ -174,14 +175,92 @@ export function renderBuiltinDataCell(r: any, col: ColumnConfig, assetType: stri
     // 财务指标（后端 enriched 未返回时显示 —）
     case 'eps':           return <td key={col.id} className={numCls}>{r.eps != null ? fmtPrice(r.eps) : '—'}</td>
     case 'bps':           return <td key={col.id} className={numCls}>{r.bps != null ? fmtPrice(r.bps) : '—'}</td>
-    case 'roe':           return <td key={col.id} className={numCls}>{r.roe != null ? fmtPct(r.roe) : '—'}</td>
+    case 'roe':           return <td key={col.id} className={numCls}>{r.roe != null ? fmtPctPoint(r.roe) : '—'}</td>
     case 'pe_ttm':        return <td key={col.id} className={numCls}>{r.pe_ttm != null ? fmtPrice(r.pe_ttm) : '—'}</td>
     case 'pb':            return <td key={col.id} className={numCls}>{r.pb != null ? fmtPrice(r.pb) : '—'}</td>
-    case 'gross_margin':  return <td key={col.id} className={numCls}>{r.gross_margin != null ? fmtPct(r.gross_margin) : '—'}</td>
-    case 'net_margin':    return <td key={col.id} className={numCls}>{r.net_margin != null ? fmtPct(r.net_margin) : '—'}</td>
-    case 'revenue_yoy':   return <td key={col.id} className={numCls}>{r.revenue_yoy != null ? fmtPct(r.revenue_yoy) : '—'}</td>
-    case 'net_income_yoy':return <td key={col.id} className={numCls}>{r.net_income_yoy != null ? fmtPct(r.net_income_yoy) : '—'}</td>
-    case 'debt_ratio':    return <td key={col.id} className={numCls}>{r.debt_ratio != null ? fmtPct(r.debt_ratio) : '—'}</td>
+    case 'gross_margin':  return <td key={col.id} className={numCls}>{r.gross_margin != null ? fmtPctPoint(r.gross_margin) : '—'}</td>
+    case 'net_margin':    return <td key={col.id} className={numCls}>{r.net_margin != null ? fmtPctPoint(r.net_margin) : '—'}</td>
+    case 'revenue_yoy':   return <td key={col.id} className={numCls}>{r.revenue_yoy != null ? fmtPctPoint(r.revenue_yoy, 1, true) : '—'}</td>
+    case 'net_income_yoy':return <td key={col.id} className={numCls}>{r.net_income_yoy != null ? fmtPctPoint(r.net_income_yoy, 1, true) : '—'}</td>
+    case 'debt_ratio':    return <td key={col.id} className={numCls}>{r.debt_ratio != null ? fmtPctPoint(r.debt_ratio) : '—'}</td>
+    // ===== 策略因子列 =====
+    // 这些值由策略 filter_history 直接写在结果行里 (下划线前缀是内部因子),
+    // 不是后端 enriched 的通用字段, 只有策略结果页才有值。
+    case 'ma25_gap': {
+      const close = r.close
+      const ma25 = r._ma25
+      const diff = close != null && ma25 != null ? close - ma25 : null
+      if (diff == null) return <td key={col.id} className={`${numCls} text-muted`}>—</td>
+      const bias = r._ma25_bias
+      return (
+        <td
+          key={col.id}
+          className={`${numCls} text-secondary`}
+          title={`收盘 ${close} / MA25 ${Number(ma25).toFixed(3)}，价差 ${diff.toFixed(2)} 元`}
+        >
+          <span className="tabular-nums">{`${diff >= 0 ? '+' : ''}${diff.toFixed(2)}`}</span>
+          <span className="ml-1 text-[10px] opacity-60 tabular-nums">
+            {bias != null ? `${bias >= 0 ? '+' : ''}${(bias * 100).toFixed(1)}%` : ''}
+          </span>
+        </td>
+      )
+    }
+    case 'five_dim': {
+      const dims: [string, any][] = [
+        ['技', r._p_tech],
+        ['资', r._p_fund],
+        ['基', r._p_fundamental],
+        ['消', r._s_news],
+        ['行', r._s_industry],
+      ]
+      if (dims.every(([, v]) => v == null || Number.isNaN(v))) {
+        return <td key={col.id} className="px-3 py-2 text-muted">—</td>
+      }
+      const renderDim = ([label, v]: [string, any]) => (
+        <span key={label} className="whitespace-nowrap">
+          <span className="text-[10px] text-muted">{label}</span>
+          <span className={`ml-0.5 tabular-nums ${v != null && v >= 8 ? 'text-foreground font-medium' : 'text-secondary'}`}>
+            {v == null || Number.isNaN(v) ? '—' : Number(v).toFixed(1)}
+          </span>
+        </span>
+      )
+      return (
+        <td key={col.id} className="px-3 py-1.5" title="技术 / 资金 / 基本面 / 消息 / 行业，各 0~10 分">
+          <div className="flex flex-col gap-0.5 leading-tight">
+            <div className="flex gap-1.5">{dims.slice(0, 3).map(renderDim)}</div>
+            <div className="flex gap-1.5">{dims.slice(3).map(renderDim)}</div>
+          </div>
+        </td>
+      )
+    }
+    case 'signal_age': {
+      const isDy = r._dy_age != null
+      const age = isDy ? r._dy_age : r._bk_age
+      if (age == null) return <td key={col.id} className="px-3 py-2 text-muted">—</td>
+      const vr = isDy ? r._dy_vol_ratio : r._bk_vol_ratio
+      return (
+        <td
+          key={col.id}
+          className="px-3 py-2 whitespace-nowrap"
+          title={`${isDy ? '倍量阳' : '放量突破'}出现于 ${age} 个交易日前${vr != null ? `，当日量比 ${Number(vr).toFixed(2)} 倍` : ''}`}
+        >
+          <span className="text-[11px] text-secondary">{isDy ? '倍量' : '放量'}</span>
+          <span className="ml-1 text-[11px] text-foreground tabular-nums">{age === 0 ? '当日' : `${age}日前`}</span>
+          {vr != null ? <span className="ml-1 text-[10px] text-muted tabular-nums">{Number(vr).toFixed(1)}×</span> : null}
+        </td>
+      )
+    }
+    case 'fin_yoy': {
+      const vals = [r.revenue_yoy_latest, r.net_income_yoy_latest, r.deducted_net_income_yoy_latest]
+      if (vals.every(v => v == null || Number.isNaN(v))) {
+        return <td key={col.id} className={`${numCls} text-muted`}>—</td>
+      }
+      return (
+        <td key={col.id} className={`${numCls} text-secondary`} title="营收 / 归母净利 / 扣非净利 同比 (%)">
+          {vals.map(v => (v == null || Number.isNaN(v) ? '—' : Number(v).toFixed(1))).join(' / ')}
+        </td>
+      )
+    }
     default:
       return <td key={col.id} className={`${alignTdClass(col.align)} text-muted`}>—</td>
   }

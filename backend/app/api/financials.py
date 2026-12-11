@@ -68,6 +68,9 @@ def financial_status(request: Request):
         # 服务端是否正在同步(手动触发)——前端据此显示"同步中"并防重复点击,
         # 且刷新页面后仍能正确反映服务端状态。
         "syncing": bool(fs and fs.is_syncing),
+        # 上次同步失败的原因(上游配额耗尽/鉴权失效等)。前端据此提示
+        # "本轮没拉到数据", 避免用户把"同步完成"误读为"数据已更新"。
+        "last_error": fs.last_error if fs else None,
     }
 
 

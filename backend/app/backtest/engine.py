@@ -413,6 +413,19 @@ class BacktestEngine:
             )
         else:
             events = None
+        # 资金流因子: 不落 enriched 存储, 需要按 (symbol, date) 从资金流快照精确 join。
+        # 缺失时 attach 会产出全 null 列, 策略走代理分支, 不会因缺列中断回测。
+        capital_names = sorted(
+            getattr(feature_plan, "capital_columns", frozenset()) or frozenset()
+        )
+        if capital_names:
+            from app.backtest.capital_flow import load_capital_flow_snapshot
+
+            capital_flow = load_capital_flow_snapshot(
+                self.repo.store.data_dir if self.repo is not None else None,
+            )
+        else:
+            capital_flow = None
         instruments = (
             self.repo.get_instruments_asset(asset_type)
             if self.repo is not None
@@ -439,6 +452,7 @@ class BacktestEngine:
                 raw, feature_plan, instruments, historical_shares, financials,
                 attach_extensions=evidence is None,
                 events=events,
+                capital_flow=capital_flow,
             )
 
         if evidence is not None:
@@ -449,13 +463,15 @@ class BacktestEngine:
             # 事件日历按数据集逐张固定, 复算时不再重新读盘
             for dataset, snapshot in (events or {}).items():
                 auxiliaries[f"event_calendar_{dataset}"] = snapshot.frame
+            if capital_flow is not None:
+                auxiliaries["capital_flow"] = capital_flow
             evidence.capture_panel(df, prepare, auxiliaries)
         return prepare(df)
 
     @staticmethod
     def _prepare_panel_features(
         df, feature_plan, instruments, historical_shares, financials, *,
-        attach_extensions=True, events=None,
+        attach_extensions=True, events=None, capital_flow=None,
     ):
         from app.backtest.events import attach_event_factors
         from app.backtest.fundamentals import attach_fundamental_factors
@@ -471,6 +487,11 @@ class BacktestEngine:
         event_names = sorted(getattr(feature_plan, "event_columns", ()) or ())
         if event_names:
             df = attach_event_factors(df, events, event_names)
+        capital_names = sorted(getattr(feature_plan, "capital_columns", ()) or ())
+        if capital_names:
+            from app.backtest.capital_flow import attach_capital_flow_factors
+
+            df = attach_capital_flow_factors(df, capital_flow, capital_names)
         matrix_native = feature_plan.execution_backend == "matrix_native"
         if not matrix_native:
             df = compute_indicators(df, needed=set(feature_plan.indicator_columns))

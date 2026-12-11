@@ -42,6 +42,10 @@ FUNDAMENTAL_FACTORS: dict[str, dict[str, Any]] = {
     "deducted_net_margin_latest": {"column": "deducted_net_margin", "price_ratio": False},
     "ocf_to_revenue_latest": {"column": "operating_cash_to_revenue", "price_ratio": False},
     "ocf_to_net_income_latest": {"column": "ocf_to_net_income", "price_ratio": False},
+    # 绝对值口径 (2026-12-08): 策略要求「扣非净利润为正」「经营现金流净额为正」,
+    # 直接取绝对额判定, 不再用比率代理 (比率列为空而绝对值为正的标的会被误剔)。
+    "deducted_net_income_latest": {"column": "deducted_net_income", "price_ratio": False},
+    "operating_cash_flow_latest": {"column": "net_operating_cash_flow", "price_ratio": False},
 }
 
 FUNDAMENTAL_FACTOR_NAMES = frozenset(FUNDAMENTAL_FACTORS)

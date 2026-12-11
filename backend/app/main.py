@@ -13,9 +13,11 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from app import __version__
 from app.api import (
     abnormal,
+    ai_pick,
     alerts,
     analysis,
     backtest,
+    capital_flow,
     chart_indicators,
     config_backup,
     data,
@@ -334,11 +336,20 @@ async def _application_lifespan(app: FastAPI):
     pull_scheduler.refresh(store.data_dir)
     app.state.pull_scheduler = pull_scheduler
 
-    # 财务数据 (需 Expert 套餐): 仅初始化调度器供 /api/financials/sync/* 手动同步,
-    # 不启动自动调度——用户在「财务分析」页点「同步」手动拉取。
+    # 财务数据: 每周自动同步一次 (启动后 60s 首跑)。
+    # 两条通道串行执行: ① 选中的主源 (fuyao/TickFlow, 需 Expert 套餐) 决定标的与期数;
+    # ② 东财 F10 补充通道 (无需 Key) 补主源缺失的列 —— 扣非净利润、扣非同比、
+    #    经营现金流净额。若不自动跑, 财报季披露的新期不会落库, 选股与 AI 精选会
+    #    长期消费几个月前的财务快照且不报错。手动同步接口仍然保留。
     from app.services.financial_sync import financial_scheduler
-    financial_scheduler.start(store.data_dir, capset)
+    financial_scheduler.start(store.data_dir, capset, auto_schedule=True)
     app.state.financial_scheduler = financial_scheduler
+
+    # 东财资金流当日快照 (方案 A): 交易日 15:30 自动同步, 供策略资金面评分使用。
+    # 东财 push2 是公开数据无需 API Key; 资金流是当日截面, 独立于财务调度。
+    from app.services.capital_flow_sync import capital_flow_scheduler
+    capital_flow_scheduler.start(store.data_dir)
+    app.state.capital_flow_scheduler = capital_flow_scheduler
 
     # 自愈看门狗: 探测 polars 闸与写锁, 僵死时退出交由 supervisor 拉起 (兜底层)。
     from app.watchdog import start_watchdog
@@ -531,6 +542,9 @@ async def _application_lifespan(app: FastAPI):
         fsc = getattr(app.state, "financial_scheduler", None)
         if fsc:
             fsc.stop()
+        cfs = getattr(app.state, "capital_flow_scheduler", None)
+        if cfs:
+            cfs.stop()
         qs = getattr(app.state, "quote_service", None)
         if qs:
             qs.stop()
@@ -746,8 +760,10 @@ app.include_router(ext_pages.router)
 app.include_router(task_registry.router)
 app.include_router(engine_jobs.router)
 app.include_router(financials.router)
+app.include_router(capital_flow.router)
 app.include_router(reduce_plan.router)
 app.include_router(stock_analysis.router)
+app.include_router(ai_pick.router)
 app.include_router(market_recap.router)
 app.include_router(settings_api.router)
 app.include_router(upgrade_guard_api.router)

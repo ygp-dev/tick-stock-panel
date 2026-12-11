@@ -22,6 +22,7 @@ const Dashboard = lazy(() => import('./pages/Dashboard').then(m => ({ default: m
 const AnalysisDetail = lazy(() => import('./pages/AnalysisDetail').then(m => ({ default: m.AnalysisDetail })))
 const Indices = lazy(() => import('./pages/Indices').then(m => ({ default: m.Indices })))
 const ReducePlan = lazy(() => import('./pages/ReducePlan').then(m => ({ default: m.ReducePlan })))
+const AiPick = lazy(() => import('./pages/AiPick').then(m => ({ default: m.AiPick })))
 const Branding = lazy(() => import('./pages/Branding').then(m => ({ default: m.Branding })))
 const Settings = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })))
 const Dev = lazy(() => import('./pages/Dev').then(m => ({ default: m.Dev })))
@@ -134,6 +135,7 @@ export const router = createBrowserRouter([
       { path: 'analysis/:menuId', element: <AnalysisDetail /> },
       { path: 'watchlist', element: <Watchlist /> },
       { path: 'screener', element: <Screener /> },
+      { path: 'ai-pick', element: <AiPick /> },
       { path: 'backtest', element: <Backtest /> },
       { path: 'factors', element: <Factors /> },
       { path: 'mining', element: <MiningRedirect /> },

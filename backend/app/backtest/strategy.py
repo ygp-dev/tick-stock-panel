@@ -15,12 +15,13 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import polars as pl
 from tivelo_backtest.research.matrix import LEGACY_PRICE_SCALE
 
+from app.backtest.capital_flow import CAPITAL_FLOW_FACTOR_NAMES
 from app.backtest.dynamic_daily import REPLAY_SCALE, current_replay
 from app.backtest.engine import (
     BacktestEngine,
@@ -132,6 +133,8 @@ class ResolvedFeaturePlan:
     fundamental_columns: frozenset[str] = frozenset()
     # 区间型事件因子列 (如减持计划执行期), 同样不落 enriched 存储, 由 engine 附加。
     event_columns: frozenset[str] = frozenset()
+    # 资金流因子列 (东财当日主力净流入占比等), 按 (symbol, date) 精确 join 附加。
+    capital_columns: frozenset[str] = frozenset()
 
 
 def _merge_resolved_feature_plans(
@@ -161,6 +164,7 @@ def _merge_resolved_feature_plans(
         execution_backend=backends.pop(),
         fundamental_columns=_union("fundamental_columns"),
         event_columns=_union("event_columns"),
+        capital_columns=_union("capital_columns"),
     )
 
 
@@ -327,6 +331,9 @@ class StrategyDependencyResolver:
             event_columns=frozenset(
                 (required_features | overlay_fields) & EVENT_FACTOR_NAMES
             ),
+            capital_columns=frozenset(
+                (required_features | overlay_fields) & CAPITAL_FLOW_FACTOR_NAMES
+            ),
         )
 
     @staticmethod
@@ -397,6 +404,9 @@ class StrategyDependencyResolver:
             ),
             event_columns=frozenset(
                 (required_features | overlay_fields) & EVENT_FACTOR_NAMES
+            ),
+            capital_columns=frozenset(
+                (required_features | overlay_fields) & CAPITAL_FLOW_FACTOR_NAMES
             ),
         )
 
@@ -900,6 +910,67 @@ class PreparedPanelBacktest:
     sim_encoding: PanelMatrixEncoding | None = None
 
 
+def _panel_columns_to_signal_matrix(
+    panel: pl.DataFrame,
+    market_data: MarketDataMatrix,
+    *,
+    entry: pl.Series,
+    exit: pl.Series,
+    score: pl.Series | None = None,
+):
+    """把面板上的 (entry / exit / score) 列按行情矩阵的轴编码成 SignalMatrix。
+
+    叠加回测里动态历史子策略在 polars 面板上出信号, 而撮合器只认 (时间 × 标的)
+    矩阵。轴 labels 必须与 ``build_market_data_matrix``/``_encode_axes`` 完全一致
+    (日线: 日期字符串前 10 位), 否则 (t, a) 下标会指向别的标的。
+    """
+    from app.backtest.matrix import make_signal_matrix
+
+    shape = market_data.shape
+    # 轴查找表: 日线场景 timestamp_labels 唯一; 若出现同一日多条(分钟)只取首个,
+    # 保证 1:1 映射而不是 join 膨胀。
+    day_to_t: dict[str, int] = {}
+    for i, label in enumerate(market_data.timestamp_labels):
+        day_to_t.setdefault(str(label)[:10], i)
+    sym_to_a = {str(sym): i for i, sym in enumerate(market_data.symbols)}
+    axis_t = pl.DataFrame(
+        {"_day": list(day_to_t), "_t": list(day_to_t.values())},
+        schema={"_day": pl.Utf8, "_t": pl.Int32},
+    )
+    axis_a = pl.DataFrame(
+        {"_sym": list(sym_to_a), "_a": list(sym_to_a.values())},
+        schema={"_sym": pl.Utf8, "_a": pl.Int32},
+    )
+
+    keys = panel.select(
+        [
+            pl.col("date").cast(pl.Utf8).str.slice(0, 10).alias("_day"),
+            pl.col("symbol").cast(pl.Utf8).alias("_sym"),
+        ]
+    ).with_row_index("_row")
+    aligned = (
+        keys.join(axis_t, on="_day", how="left")
+        .join(axis_a, on="_sym", how="left")
+        .sort("_row")
+    )
+    valid = (aligned["_t"].is_not_null() & aligned["_a"].is_not_null()).to_numpy()
+    ti = aligned["_t"].fill_null(0).to_numpy()[valid]
+    ai = aligned["_a"].fill_null(0).to_numpy()[valid]
+    row_pos = aligned["_row"].to_numpy()[valid]
+
+    entry_np = np.zeros(shape, dtype=np.uint8)
+    exit_np = np.zeros(shape, dtype=np.uint8)
+    score_np = np.zeros(shape, dtype=np.float32)
+    entry_vals = np.asarray(entry.fill_null(False).to_numpy(), dtype=bool)
+    exit_vals = np.asarray(exit.fill_null(False).to_numpy(), dtype=bool)
+    entry_np[ti, ai] = entry_vals[row_pos].astype(np.uint8)
+    exit_np[ti, ai] = exit_vals[row_pos].astype(np.uint8)
+    if score is not None:
+        score_vals = np.asarray(score.fill_null(0.0).to_numpy(), dtype=np.float64)
+        score_np[ti, ai] = np.nan_to_num(score_vals[row_pos], nan=0.0).astype(np.float32)
+    return make_signal_matrix(shape, entry=entry_np, exit=exit_np, score=score_np)
+
+
 class StrategyBacktestService:
     def __init__(
         self,
@@ -933,11 +1004,19 @@ class StrategyBacktestService:
         basic_filter: dict,
         overrides: dict,
         asset_type: str = "stock",
-    ) -> tuple[ResolvedFeaturePlan, list[tuple[StrategyDef, dict, dict]]]:
+    ) -> tuple[ResolvedFeaturePlan, list[tuple[StrategyDef, dict, Any, str, dict]]]:
         """解析 composite 回测的特征计划: 所有子策略 feature_plan 的并集。
 
-        返回 (合并 feature_plan, [(子策略定义, 子params, 子pipeline_config_dict), ...])。
-        子策略必须全为 matrix_native, 否则 fail-closed(首版硬约束)。
+        返回 (合并 feature_plan, [(子策略定义, 子params, 子pipeline配置|None, kind, 子override), ...]),
+        kind 取值:
+
+        - ``"matrix"``: matrix_native 子策略, 在行情矩阵上跑 MatrixStrategyPipeline。
+        - ``"panel"``: python_history_legacy / polars_expr 子策略(动态 filter_history),
+          在 polars 面板上用**单独回测同一套** ``_evaluate_panel_decisions`` 求候选/评分,
+          再按行情矩阵的轴编码成信号矩阵。
+
+        两条路径最后都进 ``composite.merge_signal_matrices``, 合并语义完全一致。
+        分钟策略与嵌套叠加不在支持范围(数据模型不同), 出现即 fail-closed。
         """
         from app.strategy import composite as composite_mod
         from app.strategy.engine import _parse_composite_children
@@ -953,16 +1032,21 @@ class StrategyBacktestService:
 
         resolver = StrategyDependencyResolver()
         plans: list[ResolvedFeaturePlan] = []
-        resolved_children: list[tuple[StrategyDef, dict, dict]] = []
+        resolved_children: list[tuple[StrategyDef, dict, Any, str, dict]] = []
         for child in children:
             child_def = self.strategy_engine.get(child.strategy_id)
-            if child_def.execution_backend != "matrix_native":
+            backend = child_def.execution_backend
+            if backend == "matrix_native":
+                if child_def.matrix_strategy is None:
+                    raise ValueError(f"子策略 {child.strategy_id!r} 未注册矩阵策略")
+                kind = "matrix"
+            elif _panel_backend(backend):
+                kind = "panel"
+            else:
                 raise ValueError(
-                    f"叠加回测暂仅支持矩阵子策略; {child.strategy_id!r} "
-                    f"是 {child_def.execution_backend}"
+                    f"叠加回测不支持 {backend} 子策略({child.strategy_id!r}): "
+                    "仅支持矩阵策略与 Python 历史/表达式策略, 分钟策略与嵌套叠加暂不支持"
                 )
-            if child_def.matrix_strategy is None:
-                raise ValueError(f"子策略 {child.strategy_id!r} 未注册矩阵策略")
             # 加载子策略的用户 override(参数/评分等), 保证回测与单独跑子策略同口径。
             child_override: dict = {}
             loader = getattr(self.strategy_engine, "_override_loader", None)
@@ -974,30 +1058,65 @@ class StrategyBacktestService:
                 except Exception:  # noqa: BLE001
                     pass
             child_params = self.strategy_engine.resolve_params(child_def, overrides=child_override)
+            # 基础过滤口径与「引擎侧叠加运行」一致: 只有 composite 自身被显式指定
+            # basic_filter 时才下发给子策略, 否则各子策略用自己的(默认 + 用户 override)。
+            # 不能用 composite 的默认基础过滤——那是系统缺省(价格/市值/成交额下限),
+            # 会凭空收紧子策略候选池, 导致回测与单独跑同一子策略结果不一致。
+            shared_basic_filter = overrides.get("basic_filter")
+            if isinstance(shared_basic_filter, dict) and shared_basic_filter:
+                child_override["basic_filter"] = shared_basic_filter
+            child_basic_filter = _basic_filter_for_asset(
+                self._effective_basic_filter(child_def, child_override), asset_type
+            )
+            # 面板类子策略的进出场信号要按它自己的定义求值, 因此特征计划里必须并入
+            # 这些信号的依赖列; 矩阵类子策略的信号由协议生成, 保持传空。
+            child_entry_signals = (
+                self._effective_signals(child_override, "entry_signals", child_def.entry_signals)
+                if kind == "panel"
+                else []
+            )
+            child_exit_signals = (
+                self._effective_signals(child_override, "exit_signals", child_def.exit_signals)
+                if kind == "panel"
+                else []
+            )
             child_plan = resolver.resolve(
                 child_def,
                 params=child_params,
-                basic_filter=basic_filter,  # 统一 basic_filter(计划 §3.3)
-                entry_signals=[],
-                exit_signals=[],
+                basic_filter=child_basic_filter,
+                entry_signals=child_entry_signals,
+                exit_signals=child_exit_signals,
                 overrides=child_override,
                 asset_type=asset_type,
             )
             plans.append(child_plan)
-            # pipeline 用 composite 统一的 basic_filter; scoring 用子策略自己的
-            # (默认 + 用户 override), 因为子策略内部排序影响合并器的排名融合。
+            # scoring 用子策略自己的(默认 + 用户 override), 因为子策略内部排序
+            # 影响合并器的排名融合。
             child_scoring = effective_scoring(child_def.meta.get("scoring"), child_override)
-            child_pipeline_cfg = MatrixPipelineConfig(
-                basic_filter=basic_filter,
-                scoring=child_scoring,
-                scoring_directions=effective_scoring_directions(child_override),
-                order_by=child_def.meta.get("order_by"),
-                descending=bool(child_def.meta.get("descending", True)),
-                protect_strategy_cache=False,
+            child_pipeline_cfg = (
+                MatrixPipelineConfig(
+                    basic_filter=child_basic_filter,
+                    scoring=child_scoring,
+                    scoring_directions=effective_scoring_directions(child_override),
+                    order_by=child_def.meta.get("order_by"),
+                    descending=bool(child_def.meta.get("descending", True)),
+                    protect_strategy_cache=False,
+                )
+                if kind == "matrix"
+                else None
             )
-            resolved_children.append((child_def, child_params, child_pipeline_cfg))
+            resolved_children.append(
+                (child_def, child_params, child_pipeline_cfg, kind, child_override)
+            )
 
-        merged_plan = _merge_resolved_feature_plans(plans)
+        # 全 matrix 子策略沿用原矩阵直载路径(需要 execution_backend=matrix_native);
+        # 含面板类子策略时统一标成 composite —— 该计划只用于列并集与预热, 加载走面板。
+        merge_plans = (
+            plans
+            if all(item[3] == "matrix" for item in resolved_children)
+            else [replace(plan, execution_backend="composite") for plan in plans]
+        )
+        merged_plan = _merge_resolved_feature_plans(merge_plans)
         # composite 模块用于合并时读取权重列表(顺序对齐 resolved_children)。
         self._composite_children_weights = [(c.strategy_id, c.weight) for c in children]
         _ = composite_mod  # 确保模块可导入(回测时由调用方使用)
@@ -1005,14 +1124,20 @@ class StrategyBacktestService:
 
     def _generate_composite_signal_matrix(
         self,
-        resolved_children: list[tuple[StrategyDef, dict, dict]],
+        resolved_children: list[tuple[StrategyDef, dict, Any, str, dict]],
         market_data: MarketDataMatrix,
         merge_mode: str,
         min_confirm: int,
         max_hold: int,
         timing_ms: dict[str, float],
+        *,
+        panel: pl.DataFrame | None = None,
+        asset_type: str = "stock",
     ):
         """逐子策略计算 SignalMatrix, 再合并为单个 SignalMatrix(回测合并)。
+
+        matrix 类子策略在行情矩阵上跑协议流水线; panel 类子策略(动态 filter_history)
+        在 polars 面板上求值后编码成矩阵 —— 两者最后共用同一合并器, 口径一致。
 
         合并语义见 app.strategy.composite.merge_signal_matrices:
         - entry: union/intersect
@@ -1023,21 +1148,31 @@ class StrategyBacktestService:
 
         t_signals = time.perf_counter()
         sigs = []
-        for child_def, child_params, child_pipeline_cfg in resolved_children:
+        for child_def, child_params, child_pipeline_cfg, kind, child_override in resolved_children:
             try:
-                child_sig = MatrixStrategyPipeline().run(
-                    child_def.matrix_strategy,
-                    market_data,
-                    child_params,
-                    child_pipeline_cfg,
-                )
+                if kind == "panel":
+                    if panel is None:
+                        raise ValueError(
+                            f"子策略 {child_def.meta.get('id')} 是动态历史策略, 回测需要面板数据"
+                        )
+                    child_sig = self._panel_child_signal_matrix(
+                        panel, child_def, child_params, child_override, market_data,
+                        asset_type=asset_type,
+                    )
+                else:
+                    child_sig = MatrixStrategyPipeline().run(
+                        child_def.matrix_strategy,
+                        market_data,
+                        child_params,
+                        child_pipeline_cfg,
+                    )
             except (TypeError, ValueError) as e:
                 raise ValueError(f"子策略 {child_def.meta.get('id')} 信号计算失败: {e}") from e
             sigs.append(child_sig)
         timing_ms["strategy_signals"] = round((time.perf_counter() - t_signals) * 1000, 1)
 
         children_weights = getattr(self, "_composite_children_weights", None) or [
-            (cd.meta.get("id", ""), 1.0) for cd, _, _ in resolved_children
+            (item[0].meta.get("id", ""), 1.0) for item in resolved_children
         ]
         return composite_mod.merge_signal_matrices(
             market_data.shape,
@@ -1046,6 +1181,46 @@ class StrategyBacktestService:
             merge_mode,
             min_confirm,
             max_hold,
+        )
+
+    def _panel_child_signal_matrix(
+        self,
+        panel: pl.DataFrame,
+        child_def: StrategyDef,
+        child_params: dict,
+        child_override: dict,
+        market_data: MarketDataMatrix,
+        *,
+        asset_type: str = "stock",
+    ):
+        """动态历史子策略 → SignalMatrix。
+
+        复用单独回测的 ``_evaluate_panel_decisions``(同一套 basic_filter/评分/信号
+        求值), 所以叠加回测里子策略的候选与它自己单独跑完全一致; 差别仅在最后一步:
+        这里把 (entry, exit, score) 按行情矩阵的 (时间, 标的) 轴编码, 交给合并器。
+        """
+        entry_signals = self._effective_signals(
+            child_override, "entry_signals", child_def.entry_signals
+        )
+        exit_signals = self._effective_signals(
+            child_override, "exit_signals", child_def.exit_signals
+        )
+        # 基础过滤: 子策略自己的定义 (composite 显式覆盖时已在 child_override 里)。
+        child_basic_filter = _basic_filter_for_asset(
+            self._effective_basic_filter(child_def, child_override), asset_type
+        )
+        scored_panel, _candidate, entry, exits = self._evaluate_panel_decisions(
+            panel,
+            child_def,
+            child_params,
+            child_override,
+            child_basic_filter,
+            entry_signals,
+            exit_signals,
+        )
+        score = scored_panel["score"] if "score" in scored_panel.columns else None
+        return _panel_columns_to_signal_matrix(
+            scored_panel, market_data, entry=entry, exit=exits, score=score,
         )
 
     def prepare_matrix_optimization(
@@ -1558,16 +1733,20 @@ class StrategyBacktestService:
                 evidence=evidence,
             )
 
+        composite_panel_mode = False
         try:
             if s.execution_backend == "composite":
-                # composite 回测: 子策略必须全为 matrix_native(否则 fail-closed),
-                # feature_plan 取所有子策略计划的并集(_merge_resolved_feature_plans)。
+                # composite 回测: feature_plan 取所有子策略计划的并集;
+                # 含动态历史子策略时改用面板路径(信号在面板上求值后再编码成矩阵)。
                 feature_plan, composite_children_resolved = self._resolve_composite_feature_plan(
                     s,
                     params=params,
                     basic_filter=basic_filter,
                     overrides=overrides,
                     asset_type=config.asset_type,
+                )
+                composite_panel_mode = any(
+                    item[3] == "panel" for item in composite_children_resolved
                 )
             else:
                 composite_children_resolved = None
@@ -1659,7 +1838,9 @@ class StrategyBacktestService:
                 config = self._clamp_regime_formal_start(
                     config, prepared.market_data.timestamp_labels
                 )
-        elif s.execution_backend in ("matrix_native", "composite"):
+        elif s.execution_backend == "matrix_native" or (
+            s.execution_backend == "composite" and not composite_panel_mode
+        ):
             t_load = time.perf_counter()
             cache_options = {}
             if snapshot is None:
@@ -1768,6 +1949,27 @@ class StrategyBacktestService:
             if not formal_range.any():
                 return _err("正式回测区间内无数据")
             feature_width = int(panel.width)
+            if composite_panel_mode:
+                # 叠加回测含动态历史子策略: 信号必须在 polars 面板上求值(与单独运行
+                # 同一函数), 行情矩阵由同一份面板编码 —— 信号与撮合价同源, 不会出现
+                # 两次加载口径不一致。矩阵类子策略仍在这份矩阵上跑协议。
+                if dynamic:
+                    return _err("动态复权暂不支持含动态历史子策略的叠加回测")
+                t_matrix = time.perf_counter()
+                matrix_fields = (
+                    set(feature_plan.matrix_columns) | {LEGACY_PRICE_SCALE}
+                ) & set(panel.columns)
+                try:
+                    market_data = build_market_data_matrix(
+                        panel, field_columns=matrix_fields
+                    )
+                except (ValueError, pl.exceptions.PolarsError) as e:
+                    return _err(f"回测矩阵准备失败: {e}")
+                timing_ms["market_data_matrix_build"] = round(
+                    (time.perf_counter() - t_matrix) * 1000, 1
+                )
+                matrix_data_cache_status = "panel"
+                matrix_data_cache_hit = False
 
         if dynamic:
             self.engine.assert_data_generation(config.asset_type, generation)
@@ -1871,11 +2073,15 @@ class StrategyBacktestService:
                     min_confirm,
                     composite_max_hold,
                     timing_ms,
+                    panel=panel if composite_panel_mode else None,
+                    asset_type=config.asset_type,
                 )
             except ValueError as e:
                 return _err(str(e))
 
-            if evidence is not None:
+            # 面板模式的子策略信号依赖面板本身(不是行情矩阵), 无法用另一份 data
+            # 重算, 因此跳过矩阵一致性校验(该校验只为 matrix 子策略的纯函数性设计)。
+            if evidence is not None and not composite_panel_mode:
                 evidence.check_matrix(
                     market_data, signal_matrix,
                     lambda data: self._generate_composite_signal_matrix(

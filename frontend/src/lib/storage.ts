@@ -109,6 +109,8 @@ export const storage = {
 
   /** 策略结果列表视图层条件过滤 (板块/排除ST/自定义扩展与指标条件, 跨策略持久化) */
   screenerConditionFilter: kv<unknown>('screener_condition_filter'),
+  /** 题材默认全选是否已播种过 (false/缺失=首访自动全选; true=尊重用户后续勾选/清空) */
+  screenerTopicsSeeded: kv<boolean>('screener_topics_seeded'),
 
   /** 自选列表板块筛选 */
   watchlistBoardFilter: kv<string[]>('watchlist_boardFilter'),

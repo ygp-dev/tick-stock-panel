@@ -34,6 +34,47 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * 从 NDJSON 缓冲区切出完整 JSON 对象, 返回 [已解析事件, 剩余未完成片段]。
+ *
+ * 后端心跳事件 `{"type":"ping"}` 不带换行, 会与后续事件粘成
+ * `{"type":"ping"}{"type":"chunk",...}` —— 单纯 split('\n') 会把真实 chunk 一起丢掉,
+ * 因此按大括号深度扫描, 字符串内部与转义按 JSON 规则跳过。
+ */
+function splitJsonObjects(buf: string): [unknown[], string] {
+  const events: unknown[] = []
+  let depth = 0
+  let start = -1
+  let inStr = false
+  let esc = false
+  let consumed = 0
+  for (let i = 0; i < buf.length; i += 1) {
+    const ch = buf[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (ch === '\\') esc = true
+      else if (ch === '"') inStr = false
+      continue
+    }
+    if (ch === '"') { inStr = true; continue }
+    if (ch === '{') {
+      if (depth === 0) start = i
+      depth += 1
+      continue
+    }
+    if (ch === '}') {
+      depth -= 1
+      if (depth <= 0 && start >= 0) {
+        try { events.push(JSON.parse(buf.slice(start, i + 1))) } catch { /* 半包或脏数据跳过 */ }
+        consumed = i + 1
+        start = -1
+        depth = 0
+      }
+    }
+  }
+  return [events, buf.slice(consumed)]
+}
+
 export interface WatchlistPrepareResult {
   symbol: string
   status: 'ready' | 'no_data' | 'unsupported' | 'failed' | 'busy'
@@ -145,6 +186,8 @@ export interface FinancialStatus {
   last_sync: Record<string, string>
   /** 服务端是否正在同步(手动触发)——驱动"同步中"UI 并防重复点击 */
   syncing?: boolean
+  /** 上次同步失败的原因(上游配额耗尽/鉴权失效等); null/缺省 = 上次成功 */
+  last_error?: string | null
 }
 
 /** 东财补充回填任务状态 (后端 financial_supplement.status()) */
@@ -194,6 +237,58 @@ export interface ReducePlanOverview {
   /** 今日仍在执行的明细 (按 plan_end 升序) */
   active?: ReducePlanItem[]
   recent: ReducePlanItem[]
+}
+
+/** AI 精选: 一只候选的 AI 排序结论 (附带关键客观数据, 便于表格直接展示)。 */
+export interface AiPickItem {
+  symbol: string
+  name: string
+  /** 0~100, 模型给不出时为 null */
+  score: number | null
+  verdict: '重点关注' | '可跟踪' | '观望' | '回避'
+  thesis: string
+  top_risk: string
+  raw_close: number | null
+  float_cap_yi: number | null
+  /** 相对 25 日均线偏离(小数) */
+  ma25_bias: number | null
+  ret20: number | null
+  /** 系统五维评分(0~10), 与 AI 分不是同一刻度 */
+  score_model: number | null
+  dy_age: number | null
+}
+
+export interface AiPickResult {
+  strategy_id: string
+  strategy_name: string
+  as_of: string
+  generated_at: string
+  elapsed_ms?: number
+  total: number
+  /** 模型对这批候选整体位置的判断 */
+  market: string
+  picks: AiPickItem[]
+  coverage?: number
+  note?: string
+  /** 逐只分析缓存: symbol -> 正文 */
+  details?: Record<string, {
+    content: string
+    generated_at: string
+    extra?: string
+    /** 跨日复用时标记来源交易日 */
+    from_as_of?: string
+  }>
+}
+
+/** AI 精选历史索引: 只含落盘结果的头部字段, 不含 facts / details 正文 */
+export interface AiPickHistoryItem {
+  as_of: string
+  generated_at: string | null
+  strategy_name: string
+  total: number
+  picks: number
+  details: number
+  top: number
 }
 
 export interface FinancialMetricRecord {
@@ -4409,6 +4504,10 @@ export const api = {
       },
     ),
 
+  // ===== 选股题材过滤清单 =====
+  screenerTopicGroups: () =>
+    request<{ version: number; topics: { id: string; label: string; available?: boolean; tokens: { field: 'concept' | 'industry'; name: string }[] }[]; updated?: string; note?: string; error?: string }>('/api/screener/topic-groups', { quiet: true }),
+
   // ===== 扩展数据 =====
   extDataList: () =>
     request<{ items: ExtDataConfig[] }>('/api/ext-data'),
@@ -4840,6 +4939,87 @@ export const api = {
     return request<{ status: string }>(
       `/api/reduce-plan/sync${qs ? `?${qs}` : ''}`, { method: 'POST' },
     )
+  },
+
+  /** AI 精选: 读取某策略某日已有的排序结果 */
+  aiPickLatest: (strategyId: string, asOf?: string) => {
+    const p = new URLSearchParams({ strategy_id: strategyId })
+    if (asOf) p.set('as_of', asOf)
+    return request<{
+      as_of: string
+      result: AiPickResult | null
+      /** 最新行情日还没跑过排序, 返回的是最近一次历史结果 */
+      fallback: boolean
+      latest_date: string | null
+    }>(`/api/ai-pick/latest?${p}`)
+  },
+
+  /** AI 精选: 该策略所有已落盘结果的日期索引 (倒序) */
+  aiPickHistory: (strategyId: string) =>
+    request<{ strategy_id: string; history: AiPickHistoryItem[] }>(
+      `/api/ai-pick/history?${new URLSearchParams({ strategy_id: strategyId })}`,
+    ),
+
+  /** AI 精选: 触发一次排序。后端默认复用当天已有结果, refresh=true 强制重算。
+   *  单次调用要跑完整横截面比较, 耗时 2~5 分钟, 因此关闭请求超时。 */
+  aiPickRun: (body: {
+    strategy_id: string; as_of?: string
+    params?: Record<string, unknown>; refresh?: boolean
+  }) =>
+    request<{ cached: boolean; result: AiPickResult }>('/api/ai-pick/run', {
+      method: 'POST', body: JSON.stringify(body), timeoutMs: null,
+    }),
+
+  /** AI 精选: 逐只深度分析 (NDJSON 流式, 结果按 symbol 缓存) */
+  async *aiPickAnalyzeStream(body: {
+    strategy_id: string; symbol: string; as_of?: string; extra?: string
+  }): AsyncGenerator<{
+    type: 'chunk' | 'cached' | 'done' | 'error' | 'ping'
+    text?: string
+    content?: string
+    generated_at?: string
+    as_of?: string
+    stale?: boolean
+    message?: string
+    cached?: boolean
+  }> {
+    const res = await fetch('/api/ai-pick/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (!res.ok) {
+      let detail = ''
+      try { const j = await res.json(); detail = j.detail ?? j.message ?? '' } catch { /* ignore */ }
+      const msg = detail || `${res.status} ${res.statusText}`
+      toast(msg, 'error')
+      throw new Error(msg)
+    }
+    if (!res.body) throw new Error('响应无 body')
+
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      const text = done ? decoder.decode() : decoder.decode(value, { stream: true })
+      buf += text
+      // 心跳 {"type":"ping"} 不带换行, 会和后续事件粘在一起, 按大括号深度切分
+      const [events, rest] = splitJsonObjects(buf)
+      buf = rest
+      for (const ev of events) yield ev as {
+        type: 'chunk' | 'cached' | 'done' | 'error' | 'ping'
+        text?: string
+        content?: string
+        generated_at?: string
+        as_of?: string
+        stale?: boolean
+      }
+      if (done) break
+    }
+    if (buf.trim()) {
+      try { yield JSON.parse(buf.trim()) } catch { /* ignore */ }
+    }
   },
 
   /** 触发财务数据同步(后台异步执行,接口立即返回 started 状态) */

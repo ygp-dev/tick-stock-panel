@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { X, RotateCcw, Filter, Plus, Check } from 'lucide-react'
 import { BOARDS, getBoardType } from '@/lib/board'
 import type { ColumnConfig } from '@/lib/list-columns'
@@ -30,9 +30,26 @@ export interface ScreenerCondition {
   value: string
 }
 
+/** 题材清单里的一条题材 (来自后端 /api/screener/topic-groups)。 */
+export interface TopicGroup {
+  id: string
+  label: string
+  available?: boolean
+  tokens: { field: 'concept' | 'industry'; name: string }[]
+}
+
+export interface TopicGroupsResponse {
+  version: number
+  topics: TopicGroup[]
+  updated?: string
+  note?: string
+  error?: string
+}
+
 export interface ScreenerFilter {
   boards: string[]                // 板块快捷过滤: 空数组 = 不过滤
   excludeST: boolean              // 是否排除 ST/*ST/退市股
+  topics?: string[]               // 题材快捷过滤 (topic id): 空/缺失 = 不过滤; 多个为「或」关系
   conditions: ScreenerCondition[] // 自定义条件（多条为「且」关系）
 }
 
@@ -49,6 +66,7 @@ export interface ExtFilterTableSchema {
 export const defaultFilter: ScreenerFilter = {
   boards: [],
   excludeST: false,
+  topics: [],
   conditions: [],
 }
 
@@ -201,12 +219,94 @@ export function activeConditions(
   return f.conditions.filter(c => c.enabled && isConditionComplete(c, extTables))
 }
 
+// ===== 题材过滤 (命中任一勾选题材即入选, 题材之间为 OR) =====
+
+/** 结果行里题材扩展列的 key (configId__fieldName)。 */
+const TOPIC_CONCEPT_KEY = 'ext_gn_ths__所属概念'
+const TOPIC_INDUSTRY_KEY = 'ext_hy_ths__所属同花顺行业'
+
+/** 行数据的某个扩展列是否为有效字符串 (缺失/空一律 fail-closed)。 */
+function topicCell(row: Record<string, any>, key: string): string | null {
+  const raw = row[key]
+  if (raw == null) return null
+  const s = String(raw).trim()
+  return s ? s : null
+}
+
+/** 单行是否命中某题材: 遍历题材的 tokens, 任一 token 精确命中即算命中。 */
+export function rowMatchesTopic(
+  row: Record<string, any>,
+  topic: TopicGroup,
+): boolean {
+  for (const tok of topic.tokens ?? []) {
+    const key = tok.field === 'concept' ? TOPIC_CONCEPT_KEY : TOPIC_INDUSTRY_KEY
+    const cell = topicCell(row, key)
+    if (!cell) continue
+    const sep = tok.field === 'concept' ? ';' : '-'
+    const parts = cell.split(sep).map(p => p.trim()).filter(Boolean)
+    if (parts.includes(tok.name)) return true
+  }
+  return false
+}
+
+/** 清单中所有可选题材的 id (排除 available=false 的数据源缺失项, 如"大消费")。 */
+export function allTopicIds(topicGroups: readonly TopicGroup[]): string[] {
+  return topicGroups.filter(t => t.available !== false).map(t => t.id)
+}
+
+/**
+ * 首访默认勾选全部可用题材。
+ * - seeded=true (已播种过): 返回 null, 完全尊重用户后续的勾选/清空。
+ * - seeded=false 且清单已加载且有可用题材: 返回全部 id。
+ * - 清单未就绪: 返回 null, 等清单加载后再试。
+ */
+export function defaultTopicSelection(
+  topicGroups: readonly TopicGroup[],
+  seeded: boolean,
+): string[] | null {
+  if (seeded || topicGroups.length === 0) return null
+  const ids = allTopicIds(topicGroups)
+  return ids.length > 0 ? ids : null
+}
+
+/** 应用题材过滤: 勾选的题材命中任一即通过; 无勾选不过滤。 */
+export function filterTopics<T extends Record<string, any>>(
+  rows: T[],
+  f: ScreenerFilter,
+  topicGroups?: readonly TopicGroup[],
+): T[] {
+  if (!f.topics || f.topics.length === 0) return rows
+  const byId = new Map((topicGroups ?? []).map(t => [t.id, t]))
+  const active = f.topics.map(id => byId.get(id)).filter((t): t is TopicGroup => Boolean(t))
+  if (active.length === 0) return rows
+  return rows.filter(r => active.some(t => rowMatchesTopic(r, t)))
+}
+
+/** 选中的题材需要哪些扩展列 (按需并入 ext_columns)。 */
+function topicRequiredExtColumns(
+  f: ScreenerFilter,
+  topicGroups?: readonly TopicGroup[],
+): { concept: boolean; industry: boolean } {
+  const need = { concept: false, industry: false }
+  if (!f.topics || f.topics.length === 0) return need
+  const byId = new Map((topicGroups ?? []).map(t => [t.id, t]))
+  for (const id of f.topics) {
+    const topic = byId.get(id)
+    if (!topic) continue
+    for (const tok of topic.tokens ?? []) {
+      if (tok.field === 'concept') need.concept = true
+      else need.industry = true
+    }
+  }
+  return need
+}
+
 export function filterActive(
   f: ScreenerFilter,
   extTables?: readonly ExtFilterTableSchema[],
 ): boolean {
   const hasBoard = f.boards.length > 0 && f.boards.length < BOARDS.length
-  return hasBoard || f.excludeST || activeConditions(f, extTables).length > 0
+  return hasBoard || f.excludeST || ((f.topics?.length ?? 0) > 0) || activeConditions(f, extTables).length > 0
 }
 
 export function countActiveFilters(
@@ -216,11 +316,12 @@ export function countActiveFilters(
   let n = activeConditions(f, extTables).length
   if (f.boards.length > 0 && f.boards.length < BOARDS.length) n++
   if (f.excludeST) n++
+  if ((f.topics?.length ?? 0) > 0) n++
   return n
 }
 
 export function hasAnyFilterConfig(f: ScreenerFilter): boolean {
-  return f.boards.length > 0 || f.excludeST || f.conditions.length > 0
+  return f.boards.length > 0 || f.excludeST || ((f.topics?.length ?? 0) > 0) || f.conditions.length > 0
 }
 
 // ===== 持久化读写（防御损坏或旧版结构） =====
@@ -232,6 +333,9 @@ export function loadScreenerFilter(): ScreenerFilter {
     ? raw.boards.filter((b): b is string => typeof b === 'string' && (BOARDS as readonly string[]).includes(b))
     : []
   const excludeST = raw.excludeST === true
+  const topics = Array.isArray(raw.topics)
+    ? raw.topics.filter((t): t is string => typeof t === 'string' && t.length > 0)
+    : []
   const conditions: ScreenerCondition[] = Array.isArray(raw.conditions)
     ? raw.conditions
         .filter((c): c is ScreenerCondition => {
@@ -246,7 +350,7 @@ export function loadScreenerFilter(): ScreenerFilter {
         })
         .map(c => ({ ...c, enabled: c.enabled !== false }))
     : []
-  return { boards, excludeST, conditions }
+  return { boards, excludeST, topics, conditions }
 }
 
 export function saveScreenerFilter(f: ScreenerFilter): void {
@@ -269,10 +373,25 @@ export function mergeExtColumnsParam(
   filter: ScreenerFilter,
   columns?: readonly ColumnConfig[],
   extTables?: readonly ExtFilterTableSchema[],
+  topicGroups?: readonly TopicGroup[],
 ): string {
   const tokens = baseExtColumnsParam ? baseExtColumnsParam.split(',').filter(Boolean) : []
   // base key (configId.fieldName) 去重，保留 baseParam 里已带的 @HH:MM[:SS]
   const seenBase = new Set(tokens.map(t => t.split('@')[0]))
+
+  // 题材过滤所需的概念/行业扩展列 (snapshot, 无日内取盘时刻)
+  const topicNeed = topicRequiredExtColumns(filter, topicGroups)
+  const topicCols: [boolean, string, string][] = [
+    [topicNeed.concept, 'ext_gn_ths', '所属概念'],
+    [topicNeed.industry, 'ext_hy_ths', '所属同花顺行业'],
+  ]
+  for (const [required, configId, fieldName] of topicCols) {
+    if (!required) continue
+    const baseKey = `${configId}.${fieldName}`
+    if (seenBase.has(baseKey)) continue
+    seenBase.add(baseKey)
+    tokens.push(baseKey)
+  }
 
   for (const c of filter.conditions) {
     if (!c.enabled || c.field.type !== 'ext') continue
@@ -300,9 +419,16 @@ export function hasPendingFilterExtData(
   rows: readonly Record<string, any>[],
   filter: ScreenerFilter,
   extTables?: readonly ExtFilterTableSchema[],
+  topicGroups?: readonly TopicGroup[],
 ): boolean {
   if (rows.length === 0) return false
   const sample = rows[0]
+  // 题材过滤所需扩展列尚未返回时视为 pending, 避免短暂把全部行滤掉
+  if ((filter.topics?.length ?? 0) > 0) {
+    const need = topicRequiredExtColumns(filter, topicGroups)
+    if (need.concept && !(TOPIC_CONCEPT_KEY in sample)) return true
+    if (need.industry && !(TOPIC_INDUSTRY_KEY in sample)) return true
+  }
   for (const c of activeConditions(filter, extTables)) {
     if (c.field.type !== 'ext') continue
     if (extTables) {
@@ -361,10 +487,14 @@ export function applyFilter<T extends Record<string, any>>(
   rows: T[],
   f: ScreenerFilter,
   extTables?: readonly ExtFilterTableSchema[],
+  topicGroups?: readonly TopicGroup[],
 ): T[] {
   const active = activeConditions(f, extTables)
   const filterBoard = f.boards.length > 0 && f.boards.length < BOARDS.length
-  if (!filterBoard && !f.excludeST && active.length === 0) return rows
+  const byId = new Map((topicGroups ?? []).map(t => [t.id, t]))
+  const activeTopics = (f.topics ?? []).map(id => byId.get(id)).filter((t): t is TopicGroup => Boolean(t))
+  const filterTopic = activeTopics.length > 0
+  if (!filterBoard && !f.excludeST && active.length === 0 && !filterTopic) return rows
 
   return rows.filter(r => {
     if (filterBoard) {
@@ -372,6 +502,7 @@ export function applyFilter<T extends Record<string, any>>(
       if (!board || !f.boards.includes(board)) return false
     }
     if (f.excludeST && /ST|退/i.test(String(r.name ?? ''))) return false
+    if (filterTopic && !activeTopics.some(t => rowMatchesTopic(r, t))) return false
     for (const cond of active) {
       if (!matchCondition(r, cond, extTables)) return false
     }
@@ -539,6 +670,7 @@ export function FilterPanel({
   extSchemaLoading = false,
   extSchemaError = false,
   extDataLoading = false,
+  topicGroups = [],
 }: {
   value: ScreenerFilter
   onChange: (f: ScreenerFilter) => void
@@ -548,11 +680,13 @@ export function FilterPanel({
   extSchemaLoading?: boolean
   extSchemaError?: boolean
   extDataLoading?: boolean
+  topicGroups?: readonly TopicGroup[]
 }) {
   const groups = useMemo(() => buildFieldGroups(extTables), [extTables])
   const pickerGroups = useMemo(() => toPickerGroups(groups), [groups])
   const activeCount = countActiveFilters(value, extTables)
   const hasAny = hasAnyFilterConfig(value)
+  const [topicsOpen, setTopicsOpen] = useState(false)
 
   const toggleBoard = (board: string) => {
     const next = value.boards.includes(board)
@@ -560,6 +694,14 @@ export function FilterPanel({
       : [...value.boards, board]
     onChange({ ...value, boards: next })
   }
+
+  const toggleTopic = (id: string) => {
+    const cur = value.topics ?? []
+    const next = cur.includes(id) ? cur.filter(t => t !== id) : [...cur, id]
+    onChange({ ...value, topics: next })
+  }
+
+  const clearTopics = () => onChange({ ...value, topics: [] })
 
   const addCondition = () => {
     const field = defaultNewField(groups)
@@ -691,6 +833,63 @@ export function FilterPanel({
           排除ST
         </button>
       </div>
+
+      {/* 题材快捷过滤（命中任一勾选题材即入选, 题材之间为或关系） */}
+      {topicGroups.length > 0 && (
+        <div className="rounded-btn border border-border/70 bg-base/50 overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+            <button
+              type="button"
+              onClick={() => setTopicsOpen(v => !v)}
+              className="flex items-center gap-1.5 text-[11px] text-secondary hover:text-foreground transition-colors cursor-pointer"
+            >
+              <span className={`inline-block transition-transform ${topicsOpen ? 'rotate-90' : ''}`}>▸</span>
+              <span>题材</span>
+              {(value.topics?.length ?? 0) > 0 && (
+                <span className="bg-accent/15 text-accent rounded-full px-1.5 h-4 inline-flex items-center text-[10px] font-bold leading-none">
+                  {value.topics?.length ?? 0}
+                </span>
+              )}
+              <span className="text-muted">（勾选任一即入选，多选为“或”）</span>
+            </button>
+            {(value.topics?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={clearTopics}
+                className="text-[10px] text-muted hover:text-danger transition-colors cursor-pointer"
+              >
+                清空题材
+              </button>
+            )}
+          </div>
+          {topicsOpen && (
+            <div className="flex flex-wrap gap-1 px-2.5 pb-2.5">
+              {topicGroups.map(t => {
+                const unavailable = t.available === false
+                const active = (value.topics ?? []).includes(t.id)
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    disabled={unavailable}
+                    title={unavailable ? '数据源暂无对应板块' : undefined}
+                    onClick={() => toggleTopic(t.id)}
+                    className={`px-2 py-0.5 rounded text-[11px] transition-colors ${
+                      unavailable
+                        ? 'bg-elevated/50 text-muted/50 line-through cursor-not-allowed'
+                        : active
+                          ? 'bg-accent/15 text-accent'
+                          : 'bg-elevated text-secondary hover:text-foreground hover:bg-elevated/80 cursor-pointer'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 自定义条件列表（扩展数据 + 内置指标，多条为且关系） */}
       <div className="space-y-2 rounded-btn border border-border/70 bg-base/50 p-3">

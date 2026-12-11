@@ -1318,15 +1318,46 @@ class MonitorRuleEngine:
                     hist_df = hist_df.filter(pl.col("date") != today)
                 # 拼接历史窗口 + 今日实时行情 (filter_history / overlay 偏移都用
                 # .over("symbol") 窗口, 多日天然可用)
+                panel = pl.concat([hist_df, df], how="diagonal_relaxed")
+                # 点时列 (财务/事件/资金流) 监控路径不走 screener context, 需在此外挂。
+                # 此前监控路径从未挂财务列, 声明 debt_ratio_latest 等的策略盘中一直报错;
+                # 与 screener._attach_point_in_time_columns 同口径一并补齐。
+                try:
+                    pit_getter = getattr(self._strategy_engine, "point_in_time_features", None)
+                    fund_names: frozenset = frozenset()
+                    event_names: frozenset = frozenset()
+                    if callable(pit_getter):
+                        fund_names, event_names = pit_getter([sid])
+                    cap_getter = getattr(self._strategy_engine, "capital_flow_features", None)
+                    cap_names = cap_getter([sid]) if callable(cap_getter) else frozenset()
+                    if fund_names:
+                        from app.backtest.fundamentals import (
+                            load_fundamental_snapshot, attach_fundamental_factors,
+                        )
+                        panel = attach_fundamental_factors(
+                            panel, load_fundamental_snapshot(self._data_dir), list(fund_names),
+                        )
+                    if event_names:
+                        from app.backtest.events import load_event_snapshots, attach_event_factors
+                        panel = attach_event_factors(
+                            panel, load_event_snapshots(self._data_dir), list(event_names),
+                        )
+                    if cap_names:
+                        from app.backtest.capital_flow import (
+                            load_capital_flow_snapshot, attach_capital_flow_factors,
+                        )
+                        panel = attach_capital_flow_factors(
+                            panel, load_capital_flow_snapshot(self._data_dir), list(cap_names),
+                        )
+                except Exception as exc:  # noqa: BLE001 — 挂列失败不应拖垮监控
+                    logger.debug("策略 %s 点时列挂载跳过: %s", sid, exc)
                 current_context = StrategyDataContext(
                     asset_type=at,
                     timeframe="1d",
                     as_of=today,
                     current=df,
                     market=current_context.market,
-                    history=pl.concat(
-                        [hist_df, df], how="diagonal_relaxed"
-                    ),
+                    history=panel,
                 )
             except Exception as e:
                 logger.warning("策略 %s 加载历史窗口失败, 跳过: %s", sid, e)

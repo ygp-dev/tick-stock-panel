@@ -55,8 +55,30 @@ _PLAN_BLOCK_MARKERS = (
 )
 _PLAN_KEEP_MARKERS = ("预披露", "减持计划", "减持股份计划", "拟减持")
 
+# 「出售已回购股份」同样属于减持计划, 必须在下面两道通用规则之前单独识别:
+#   - 标题形如「以集中竞价方式出售已回购股份的预披露公告」, 既不含 "减持" 二字
+#     (被第一道规则挡掉), 又含 "回购" (被 _PLAN_BLOCK_MARKERS 挡掉);
+#   - 但东财元数据把这类公告归在「股东/实际控制人股份减持」分类下, 同花顺 /
+#     Wind 的 "增减持计划" 也计入, 集中竞价卖出对二级市场的供给冲击与股东减持
+#     相同, 漏采会让策略放过正在被抛售的标的 (002111 威海广泰 2026-09 即是)。
+#
+# 标题有三种写法, 不能用固定子串匹配 (实测后两种全漏):
+#   「以集中竞价方式出售已回购股份的预披露公告」        002111 威海广泰
+#   「关于回购股份采取集中竞价方式出售计划的公告」      002432 九安医疗 — 词序相反
+#   「关于出售2023年已回购股份的提示性公告」            920639 晨光电缆 — 中间插年份
+# 共同点是同时出现 "回购" 与 "出售"; 纯回购方案 (回购股份方案 / 回购报告书)
+# 不含 "出售", 天然被排除, 因此不需要维护策略词表。
+# 进展类 (首次出售 / 进展 / 结果 / 比例达到 1%) 不是新计划: 收进来会和真计划
+# 叠加成两笔, 还把窗口往后拖长 1~2 个月。
+_BUYBACK_PROGRESS_MARKERS = (
+    "首次", "进展", "结果", "达到", "比例", "届满", "过半", "完毕", "完成", "实施情况", "变动",
+)
+
 _PLAN_WINDOW_TRADING_DAYS = 15
 _PLAN_WINDOW_MONTHS = 3
+# 出售已回购股份的执行期为 "公告后 15 个交易日 + 6 个月" (指引第 9 号),
+# 比普通减持计划的 3 个月长一倍, 两类窗口不能共用。
+_BUYBACK_WINDOW_MONTHS = 6
 # 只用 45 个自然日内确实存在 15 个交易日时才信日历 (见 plan_window)
 _PLAN_WINDOW_MAX_CALENDAR_DAYS = 45
 
@@ -131,9 +153,21 @@ def symbol_from_code(code: str) -> str | None:
     return None
 
 
+def is_buyback_title(title: str) -> bool:
+    """标题是否为「回购股份的出售」类公告 (计划与进展都算, 由调用方再分档)。"""
+    text = str(title or "")
+    return "回购" in text and "出售" in text
+
+
 def classify_title(title: str) -> str | None:
     """标题分类: "terminate" | "plan" | None。"""
     text = str(title or "")
+    if is_buyback_title(text):
+        if any(marker in text for marker in _TERMINATE_MARKERS):
+            return "terminate"
+        if any(marker in text for marker in _BUYBACK_PROGRESS_MARKERS):
+            return None
+        return "plan"
     if "减持" not in text:
         return None
     if any(marker in text for marker in _TERMINATE_MARKERS):
@@ -176,8 +210,12 @@ def _add_months(day: date, months: int) -> date:
     return date(year, month, 1)
 
 
-def plan_window(announce: date, calendar: list[date]) -> tuple[date, date]:
-    """公告日 → (执行期起, 执行期止); 起为公告后第 15 个交易日, 止为起 + 3 个月。
+def plan_window(
+    announce: date,
+    calendar: list[date],
+    months: int = _PLAN_WINDOW_MONTHS,
+) -> tuple[date, date]:
+    """公告日 → (执行期起, 执行期止); 起为公告后第 15 个交易日, 止为起 + months 个月。
 
     本地交易日历可能只覆盖最近一年 (分区会被裁剪), 因此只在**公告日之后 45 个
     自然日内**能找到 15 个交易日时才用真实日历, 否则退化为 21 个自然日
@@ -193,7 +231,7 @@ def plan_window(announce: date, calendar: list[date]) -> tuple[date, date]:
             start = calendar[left + _PLAN_WINDOW_TRADING_DAYS - 1]
     if start is None:
         start = announce + timedelta(days=21)
-    return start, _add_months(start, _PLAN_WINDOW_MONTHS)
+    return start, _add_months(start, months)
 
 
 # --------------------------------------------------------------------------- #
@@ -265,7 +303,13 @@ def _extract(records: list[dict], known_symbols: set[str] | None) -> tuple[list[
         codes = item.get("codes") or []
         if not codes:
             continue
-        symbol = symbol_from_code(str(codes[0].get("stock_code") or ""))
+        # 一条公告可能同时挂可转债与正股 (如 ['123262', '300563'] 神宇股份),
+        # 正股不一定排在首位, 因此逐个解析取第一个合法标的, 只看 codes[0] 会漏。
+        symbol = None
+        for code_entry in codes:
+            symbol = symbol_from_code(str(code_entry.get("stock_code") or ""))
+            if symbol is not None:
+                break
         if symbol is None:
             continue
         if known_symbols is not None and symbol not in known_symbols:
@@ -294,7 +338,14 @@ def _build_table(
     """计划行 → 最终事件表 (含按终止公告回填的 plan_end)。"""
     rows = []
     for plan in plans:
-        start, end = plan_window(plan["announce_date"], calendar)
+        # 历史行 (_merge_and_write 的 previous_plans) 不带类型字段, 用标题判定,
+        # 与 classify_title 的识别口径保持一致。
+        is_buyback = is_buyback_title(plan.get("title"))
+        start, end = plan_window(
+            plan["announce_date"],
+            calendar,
+            _BUYBACK_WINDOW_MONTHS if is_buyback else _PLAN_WINDOW_MONTHS,
+        )
         rows.append({
             "art_code": plan["art_code"],
             "symbol": plan["symbol"],
@@ -303,7 +354,7 @@ def _build_table(
             "plan_end": end,
             "plan_ratio_pct": None,
             "holder_name": None,
-            "window_source": "rule",
+            "window_source": "buyback_rule" if is_buyback else "rule",
             "title": plan["title"],
         })
     if not rows:
@@ -471,6 +522,7 @@ def _merge_and_write(
         "window_rule": {
             "start": f"公告后第 {_PLAN_WINDOW_TRADING_DAYS} 个交易日",
             "end": f"执行期起 + {_PLAN_WINDOW_MONTHS} 个自然月",
+            "buyback_end": f"出售已回购股份: 执行期起 + {_BUYBACK_WINDOW_MONTHS} 个自然月",
         },
     }
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")

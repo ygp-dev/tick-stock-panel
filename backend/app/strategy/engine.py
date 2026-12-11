@@ -777,6 +777,73 @@ class StrategyEngine:
                 required = max(required, strategy.minute_daily_bars)
         return required
 
+    def point_in_time_features(
+        self,
+        strategy_ids: list[str],
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        """策略集合显式引用的点时财务/事件列 (选股路径据此挂列)。
+
+        回测的 FeaturePlan 会从 required_features 里挑出这两类列再 join; 选股/
+        监控走的是 enriched 历史窗口, 没有 FeaturePlan, 之前完全不挂 —— 声明了
+        `revenue_yoy_latest` / `reduce_plan_active` 的策略只有回测能跑, 选股页
+        直接抛缺列。这里与回测同一份注册表常量取交集, 保证两条路径口径一致。
+
+        composite 子策略同样展开一层 (子策略与父策略共用同一个 context)。
+        """
+        from app.backtest.events import EVENT_FACTOR_NAMES
+        from app.backtest.fundamentals import FUNDAMENTAL_FACTOR_NAMES
+
+        fundamental: set[str] = set()
+        events: set[str] = set()
+        visited: set[str] = set()
+
+        def collect(strategy_id: str) -> None:
+            if strategy_id in visited:
+                return
+            visited.add(strategy_id)
+            try:
+                strategy = self.get(strategy_id)
+            except ValueError:
+                return
+            features = strategy.required_features
+            fundamental.update(features & FUNDAMENTAL_FACTOR_NAMES)
+            events.update(features & EVENT_FACTOR_NAMES)
+            if strategy.composite is not None:
+                for child in strategy.composite.children:
+                    collect(child.strategy_id)
+
+        for sid in strategy_ids:
+            collect(sid)
+        return frozenset(fundamental), frozenset(events)
+
+    def capital_flow_features(self, strategy_ids: list[str]) -> frozenset[str]:
+        """策略集合显式引用的资金流列 (选股路径据此外挂, 与财务/事件同类)。
+
+        资金流是当日截面快照, 不是点时财务 (join_asof) 也不是区间事件, 故独立于
+        point_in_time_features 的二元组返回, 避免破坏既有调用方。
+        """
+        from app.backtest.capital_flow import CAPITAL_FLOW_FACTOR_NAMES
+
+        found: set[str] = set()
+        visited: set[str] = set()
+
+        def collect(strategy_id: str) -> None:
+            if strategy_id in visited:
+                return
+            visited.add(strategy_id)
+            try:
+                strategy = self.get(strategy_id)
+            except ValueError:
+                return
+            found.update(strategy.required_features & CAPITAL_FLOW_FACTOR_NAMES)
+            if strategy.composite is not None:
+                for child in strategy.composite.children:
+                    collect(child.strategy_id)
+
+        for sid in strategy_ids:
+            collect(sid)
+        return frozenset(found)
+
     def required_history_bars(
         self,
         strategy_ids: list[str],

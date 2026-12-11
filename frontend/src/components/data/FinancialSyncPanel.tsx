@@ -9,7 +9,7 @@
  * 按子项罗列而非拆成独立能力 —— 与设置页能力路由矩阵的粒度保持一致。
  */
 import { useEffect, useState } from 'react'
-import { Loader2, Download, CheckCircle2, Hourglass, Clock, Table2 } from 'lucide-react'
+import { Loader2, Download, CheckCircle2, Hourglass, Clock, Table2, AlertTriangle } from 'lucide-react'
 import { useFinancialStatus, useFinancialSync } from '@/lib/useFinancials'
 import { fmtBigNum } from '@/lib/format'
 import { toast } from '@/components/Toast'
@@ -108,6 +108,22 @@ export function FinancialSyncPanel() {
 
   return (
     <div className="space-y-3">
+      {/* 上次同步失败的原因: 上游日配额耗尽/鉴权失效会让整轮请求全部失败但仍「跑完」,
+          不显式提示的话用户只会看到"同步结束"却不知道一行数据都没更新。 */}
+      {!syncing && status?.last_error && (
+        <div className="flex items-start gap-2 rounded-card border border-danger/30 bg-danger/10 px-3 py-2">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-[11px] font-medium text-danger">上次同步未完成</div>
+            <div className="break-words text-[11px] leading-relaxed text-secondary">
+              {status.last_error}
+            </div>
+            <div className="text-[10px] text-muted">
+              常见原因: 数据源当日配额已用尽或 Key 失效。配额通常按自然日重置, 可次日再试。
+            </div>
+          </div>
+        </div>
+      )}
       <div className="text-[11px] leading-relaxed text-muted">
         5 张表同属「财务数据」这一个能力 (同一数据源 / 同一门禁), 可整体同步或单独更新某一张。
         财务不在盘后管道内, 需在此手动拉取。

@@ -487,6 +487,9 @@ class ScreenerService:
                 daily_bars = engine.minute_daily_history_bars(strategy_ids)
                 if daily_bars > 0:
                     daily_history = self._load_enriched_history(as_of, daily_bars)
+                    (daily_history,) = self._attach_point_in_time_columns(
+                        engine, strategy_ids, daily_history,
+                    )
             return StrategyDataContext(
                 asset_type=self.asset_type,
                 timeframe=timeframe,
@@ -505,6 +508,9 @@ class ScreenerService:
         history = None
         if history_bars > 1:
             history = self._load_enriched_history(as_of, history_bars)
+        history, current = self._attach_point_in_time_columns(
+            engine, strategy_ids, history, current,
+        )
         # enriched 换代号: 供 engine.build_shared_matrix 的矩阵缓存做失效指纹
         # (取不到时 None → 缓存 fail-closed 不启用)
         try:
@@ -521,6 +527,115 @@ class ScreenerService:
             cache_key=cache_key,
             data_generation=data_generation,
         )
+
+    def _attach_point_in_time_columns(self, engine, strategy_ids, *frames):
+        """为选股上下文补点时财务/事件列 (与回测 FeaturePlan 同口径)。
+
+        这两类列不在 enriched 日线分区里, 需要按公告日/事件区间 join; 回测在
+        `_prepare_panel_features` 里挂, 选股路径此前没有对应步骤, 于是任何声明
+        `revenue_yoy_latest` / `reduce_plan_active` 的策略在选股页直接缺列报错。
+        缺失列或数据文件不存在时保持原样 (attach_* 会补 null 列), 由策略自身的
+        非空判断决定是否命中, 不改变其它策略的行为。
+        """
+        if engine is None:
+            return frames
+        getter = getattr(engine, "point_in_time_features", None)
+        if not callable(getter):
+            return frames
+        try:
+            fundamental_names, event_names = getter(strategy_ids)
+        except Exception as exc:  # noqa: BLE001 — 装配失败不应拖垮选股
+            logger.warning("point-in-time feature lookup failed: %s", exc)
+            return frames
+        # 资金流是第三类点时列 (当日截面快照, 精确 join), 独立于财务/事件二元组。
+        getter_capital = getattr(engine, "capital_flow_features", None)
+        capital_names: frozenset[str] = frozenset()
+        if callable(getter_capital):
+            try:
+                capital_names = getter_capital(strategy_ids)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("capital flow feature lookup failed: %s", exc)
+
+        # 扩展行业/概念是快照型数据 ("最新分类")。只给帧内最新交易日 (选股日)
+        # 打标, 历史行保持 null —— 既不把最新分类回看到过去引入未来函数,
+        # 又能让 python_history_legacy 策略在评分截面里拿到真实行业/概念分组。
+        from app.factors.ext_factors import attach_ext_columns, ext_column_name
+        sector_names = {
+            ext_column_name("ext_hy_ths", "所属同花顺行业"),
+            ext_column_name("ext_gn_ths", "所属概念"),
+        }
+
+        if not fundamental_names and not event_names and not capital_names and not sector_names:
+            return frames
+
+        data_dir = self.repo.store.data_dir
+        financials = None
+        events = None
+        capital = None
+        if fundamental_names:
+            from app.backtest.fundamentals import load_fundamental_snapshot
+
+            financials = load_fundamental_snapshot(data_dir)
+        if event_names:
+            from app.backtest.events import load_event_snapshots
+
+            events = load_event_snapshots(data_dir)
+        if capital_names:
+            from app.backtest.capital_flow import load_capital_flow_snapshot
+
+            capital = load_capital_flow_snapshot(data_dir)
+
+        out = []
+        for frame in frames:
+            if frame is None or frame.is_empty():
+                out.append(frame)
+                continue
+            if "date" in frame.columns:
+                frame = frame.sort(["symbol", "date"])
+            missing_fundamental = [
+                name for name in sorted(fundamental_names) if name not in frame.columns
+            ]
+            if missing_fundamental:
+                from app.backtest.fundamentals import attach_fundamental_factors
+
+                frame = attach_fundamental_factors(frame, financials, missing_fundamental)
+            missing_events = [
+                name for name in sorted(event_names) if name not in frame.columns
+            ]
+            if missing_events:
+                from app.backtest.events import attach_event_factors
+
+                frame = attach_event_factors(frame, events, missing_events)
+            missing_capital = [
+                name for name in sorted(capital_names) if name not in frame.columns
+            ]
+            if missing_capital:
+                from app.backtest.capital_flow import attach_capital_flow_factors
+
+                frame = attach_capital_flow_factors(frame, capital, missing_capital)
+            if (
+                sector_names
+                and "date" in frame.columns
+                and "symbol" in frame.columns
+                and not frame.is_empty()
+            ):
+                latest_date = frame["date"].max()
+                latest_frame = frame.filter(pl.col("date") == latest_date)
+                tagged = attach_ext_columns(
+                    latest_frame, include_snapshot=True, data_dir=data_dir,
+                    names=sector_names,
+                )
+                new_cols = [
+                    c for c in sorted(sector_names)
+                    if c in tagged.columns and c not in frame.columns
+                ]
+                if new_cols:
+                    frame = frame.join(
+                        tagged.select(["symbol", "date", *new_cols]),
+                        on=["symbol", "date"], how="left", maintain_order="left",
+                    )
+            out.append(frame)
+        return out
 
     def _load_minute_history(self, as_of: date, current: pl.DataFrame | None) -> pl.DataFrame:
         """只读取策略日的分钟分区，与当日标的池和日线条件对齐。"""

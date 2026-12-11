@@ -85,10 +85,13 @@ def _virtual(fid: str, label: str, group: str, desc: str, deps: frozenset[str], 
     )
 
 
-def _financial(fid: str, label: str, desc: str) -> FactorSpec:
+def _financial(
+    fid: str, label: str, desc: str, *, scale_free: bool = True, unit: Unit = "none"
+) -> FactorSpec:
     return FactorSpec(
         id=fid, label=label, group="财务", formula_text=desc,
         kind="base", pit=True, pit_source="financial_announce", asset_types=_STOCK_ONLY,
+        scale_free=scale_free, unit=unit,
     )
 
 
@@ -352,6 +355,20 @@ _CATALOG: tuple[FactorSpec, ...] = (
         "reduce_plan_count_active", "在执行减持计划数",
         "当日仍然有效的减持计划条数 (0/1/2...); 多位股东同时减持代表更强的供给压力",
         unit="count",
+    ),
+    # --- 财务绝对值 (2026-12-08 追加, 置于末尾不重排前序因子) ---
+    # 策略里「扣非净利润为正」「经营现金流净额为正」按绝对值判定才与规则字面一致;
+    # 用扣非净利率 / 现金流营收比 做代理虽符号等价 (营收>0 时), 但比率列为空
+    # 而绝对值为正的标的会被误剔 (全市场约 10 只)。
+    _financial(
+        "deducted_net_income_latest", "扣非净利润(最新公告)",
+        "最新已公告扣非归母净利润 (元); 绝对值, 不参与截面排序",
+        scale_free=False, unit="currency",
+    ),
+    _financial(
+        "operating_cash_flow_latest", "经营现金流净额(最新公告)",
+        "最新已公告经营活动产生的现金流量净额 (元); 绝对值, 不参与截面排序",
+        scale_free=False, unit="currency",
     ),
 )
 

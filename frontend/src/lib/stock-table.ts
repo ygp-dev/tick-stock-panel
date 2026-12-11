@@ -119,6 +119,12 @@ export function getSortValue(r: any, col: ColumnConfig): any {
     case 'added_at':      return r.added_at ? cnDateTimeFromUtc(r.added_at) : null
     case 'pct_since_added': return r.pct_since_added
     case 'score':         return r.score
+    // 策略因子列: 距MA25 按偏离比例排 (元数受股价高低影响, 不可比), 五维按综合分,
+    // 信号日按距今天数 (0=当日最新), 三项增速按扣非同比
+    case 'ma25_gap':      return r._ma25_bias ?? null
+    case 'five_dim':      return r.score
+    case 'signal_age':    return r._dy_age ?? r._bk_age ?? null
+    case 'fin_yoy':       return r.deducted_net_income_yoy_latest ?? null
     // 财务列: 之前缺 case, 导致这 10 列点击表头无法排序 (恒为 null 排最后)
     case 'eps':           return r.eps
     case 'bps':           return r.bps

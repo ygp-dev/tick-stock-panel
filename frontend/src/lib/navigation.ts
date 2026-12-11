@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { BarChart3, Tags, TrendingDown } from 'lucide-react'
+import { BarChart3, Sparkles, Tags, TrendingDown } from 'lucide-react'
 import {
   IconDashboard, IconWatchlist, IconStrategy, IconFactors, IconBacktest,
   IconIndices, IconData, type BrandIconProps,
@@ -17,6 +17,7 @@ export const CORE_NAVIGATION: NavigationEntry[] = [
   { id: '/', label: '看板', icon: IconDashboard },
   { id: '/watchlist', label: '自选', icon: IconWatchlist },
   { id: '/screener', label: '策略', icon: IconStrategy },
+  { id: '/ai-pick', label: 'AI 精选', icon: Sparkles },
   { id: '/factors', label: '因子', icon: IconFactors },
   { id: '/backtest', label: '回测', icon: IconBacktest },
   { id: '/indices', label: '指数', icon: IconIndices },

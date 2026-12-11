@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import glob as _glob
+import json
 import logging
 import math
 import os
@@ -459,6 +460,28 @@ def _update_cache_strategy(data_dir, as_of: str, strategy_id: str, safe_data: di
                                        validate=validate, strict=validate is not None)
         except OSError as exc:
             raise WorkBusyError("策略结果暂时无法保存，请稍后重试") from exc
+
+
+@router.get("/topic-groups")
+def topic_groups(request: Request) -> dict[str, Any]:
+    """选股题材过滤清单 (data/topic_groups.json)。
+
+    清单为可编辑数据文件, 改动即时生效 (无需重启/reload)。文件缺失或损坏时返回空
+    topics, 前端退化为"无题材可勾选", 不影响其余过滤功能。
+    """
+    data_dir = request.app.state.repo.store.data_dir
+    path = os.path.join(str(data_dir), "topic_groups.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("topics"), list):
+            raise ValueError("topic_groups.json 结构无效")
+        return cfg
+    except FileNotFoundError:
+        return {"version": 0, "topics": []}
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        logger.warning("读取题材清单失败: %s", exc)
+        return {"version": 0, "topics": [], "error": str(exc)}
 
 
 @router.get("/trading-dates")
