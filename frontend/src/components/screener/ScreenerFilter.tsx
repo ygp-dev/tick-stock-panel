@@ -248,7 +248,7 @@ export function rowMatchesTopic(
   return false
 }
 
-/** 清单中所有可选题材的 id (排除 available=false 的数据源缺失项, 如"大消费")。 */
+/** 清单中所有可选题材的 id (排除 available=false 的数据源缺失项)。 */
 export function allTopicIds(topicGroups: readonly TopicGroup[]): string[] {
   return topicGroups.filter(t => t.available !== false).map(t => t.id)
 }
