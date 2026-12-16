@@ -75,8 +75,7 @@ it('stores a signed engine candidate and shows its pending status without reques
   await render()
   await pick('engine.zip')
   expect(node.textContent).toContain('已验证的发行签名')
-  expect(node.textContent).toContain('运行时需要本机使用凭证')
-  expect(node.textContent).not.toContain('仅限个人自用')
+  expect(node.textContent).toContain('商业制品，运行时另行授权')
   expect(node.querySelector('input[type="checkbox"]')).toBeNull()
   await click(button('保存候选包'))
   expect(mocks.stageEngine).toHaveBeenCalledWith(expect.any(File), 'fixture-digest', 'review-revision')
@@ -177,11 +176,10 @@ it('switches the displayed candidate with its generation and exposes rollback fo
   expect(button('停用引擎扩展')).toBeTruthy()
 })
 
-it('shows the personal-use terms and imports a device credential for Tivelo Pro', async () => {
-  const extensionId = 'tivelo.pro.dynamic-adjustment'
+it('registers the device and imports a lease for the selected active commercial digest', async () => {
   const identity = { public_key: 'installation-public-key', sha256: 'hash', storage: 'private_file' }
   const summary = { license_policy: 'subscription', lease_expires_at: '2027-01-01T00:00:00Z' }
-  mocks.candidates.mockResolvedValue([{ id: extensionId, version: '1', digest: 'active', kid: 'vendor',
+  mocks.candidates.mockResolvedValue([{ id: 'demo.views', version: '1', digest: 'active', kid: 'vendor',
     state: 'active', generation: 1, license_kind: 'commercial' }])
   mocks.licenses.mockResolvedValue({ identity: null, leases: [] })
   mocks.identity.mockImplementation(async () => {
@@ -190,7 +188,7 @@ it('shows the personal-use terms and imports a device credential for Tivelo Pro'
   })
   mocks.importLease.mockRejectedValueOnce(new Error('本机使用凭证校验失败'))
     .mockImplementationOnce(async () => {
-      const lease = { extension_id: extensionId, revision: 1, summary }
+      const lease = { extension_id: 'demo.views', revision: 1, summary }
       mocks.licenses.mockResolvedValue({ identity, leases: [lease] })
       return lease
     })
@@ -199,9 +197,7 @@ it('shows the personal-use terms and imports a device credential for Tivelo Pro'
   expect(mocks.identity).not.toHaveBeenCalled()
   await click(button('生成本机安装身份'))
   await vi.waitFor(() => expect(node.querySelector<HTMLInputElement>('input[readonly]')?.value).toBe(identity.public_key))
-  expect(node.textContent).toContain('仅限个人自用')
-  expect(node.textContent).toContain('不提供商业授权')
-  const input = node.querySelector<HTMLInputElement>('[aria-label="使用授权"] input[type="file"]')!
+  const input = node.querySelector<HTMLInputElement>('[aria-label="商业授权"] input[type="file"]')!
   expect(input.hidden).toBe(false)
   const pickerLabel = input.labels?.[0]
   expect(pickerLabel?.textContent?.trim()).toBe('选择凭证文件')

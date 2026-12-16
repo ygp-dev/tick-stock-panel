@@ -1,10 +1,11 @@
 // 新建策略「默认基础参数」设置: 策略页右上角齿轮入口。
 // 保存后, 之后新建的策略 (自定义模板 + AI 生成) 的 META.basic_filter 默认使用这套值。
-// 「一键应用到全部策略」: 二次确认后把当前参数 PATCH 到所有股票策略的 override
-// (只动 basic_filter, 不碰各策略已调的 params/评分), 并同步存为默认配置。
+// 「一键应用到全部策略」: 二次确认后把基础过滤项 PATCH 到所有股票策略的 override;
+// 乖离角例外 —— 它是策略层参数, 只写 params.bias_angle_max (按策略自身 ma_period 计算),
+// 不写进 basic_filter, 也不碰各策略其它已调参数/评分。并同步存为默认配置。
 import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { SlidersHorizontal, RotateCcw, Save, Zap } from 'lucide-react'
+import { Check, SlidersHorizontal, RotateCcw, Save, Zap } from 'lucide-react'
 import { Modal } from '@/components/Modal'
 import { toast } from '@/components/Toast'
 import { storage, type DefaultStrategyBasicFilter } from '@/lib/storage'
@@ -20,25 +21,37 @@ export const BUILTIN_DEFAULT_BASIC_FILTER: DefaultStrategyBasicFilter = {
   float_cap_min: 30e8, float_cap_max: 1500e8,
   amount_min: null, amount_max: null,
   turnover_min: 1, turnover_max: null,
+  ma25_slope_min: null, ma25_gap_max: null,
+  bias_angle_max: 1,
   exclude_st: true,
   boards: ['沪主板', '深主板', '创业板', '科创板'],
 }
 
 export function loadDefaultBasicFilter(): DefaultStrategyBasicFilter {
   const saved = storage.defaultStrategyBasicFilter.get(null)
-  return saved ? { ...BUILTIN_DEFAULT_BASIC_FILTER, ...saved } : { ...BUILTIN_DEFAULT_BASIC_FILTER }
+  // 已下线的字段一律置空/剥除, 避免历史配置里的残留条件继续静默过滤:
+  // ma25_slope_min / ma25_gap_max / price_angle_diff_max (旧价差角度口径)
+  const cleaned = saved
+    ? { ...BUILTIN_DEFAULT_BASIC_FILTER, ...saved, ma25_gap_max: null, ma25_slope_min: null }
+    : { ...BUILTIN_DEFAULT_BASIC_FILTER }
+  delete (cleaned as Record<string, any>).price_angle_diff_max
+  return cleaned
 }
 
 interface Props {
   show: boolean
   onClose: () => void
+  /** 应用完成回调 (带上被应用的策略 ID): 供选股页立即重跑, 否则页面仍显示旧缓存。 */
+  onApplied?: (strategyIds: string[]) => void
 }
 
-export function DefaultStrategyParamsDialog({ show, onClose }: Props) {
+export function DefaultStrategyParamsDialog({ show, onClose, onApplied }: Props) {
   const [bf, setBf] = useState<DefaultStrategyBasicFilter>(() => loadDefaultBasicFilter())
   // 一键应用: idle → confirm (二次确认) → applying (分批 PATCH) → idle
   const [applyPhase, setApplyPhase] = useState<'idle' | 'confirm' | 'applying'>('idle')
   const [applyProgress, setApplyProgress] = useState({ done: 0, total: 0, failed: 0 })
+  /** 正在逐项应用的字段标签 (null = 空闲) */
+  const [applyingField, setApplyingField] = useState<string | null>(null)
   const qc = useQueryClient()
 
   // 全部股票策略 (与策略页同一 query key, 复用缓存); 仅弹窗打开时启用
@@ -56,6 +69,7 @@ export function DefaultStrategyParamsDialog({ show, onClose }: Props) {
       setBf(loadDefaultBasicFilter())
       setApplyPhase('idle')
       setApplyProgress({ done: 0, total: 0, failed: 0 })
+      setApplyingField(null)
     }
   }, [show])
 
@@ -75,13 +89,16 @@ export function DefaultStrategyParamsDialog({ show, onClose }: Props) {
     if (!ids.length) return
     setApplyPhase('applying')
     setApplyProgress({ done: 0, total: ids.length, failed: 0 })
-    // 小并发分批 PATCH, 只写 basic_filter; 后端 _strip_defaults 会剥掉与
-    // 策略 META 默认相同的键, 各策略已调的 params/评分不受影响
+    // 小并发分批 PATCH: 基础过滤项整体写入, 但乖离角从 basic_filter 中剥离 ——
+    // 它只作为策略参数 params.bias_angle_max 生效, 按策略自身 ma_period (MA25/MA120) 计算。
+    // 后端 basic_filter / params 都做字段级合并, 不会冲掉策略其它已调项。
     let failed = 0
     const CHUNK = 8
+    const { bias_angle_max, ...basicOnly } = bf
+    const paramPatch = { bias_angle_max }
     for (let i = 0; i < ids.length; i += CHUNK) {
       const results = await Promise.allSettled(
-        ids.slice(i, i + CHUNK).map(id => api.strategyPatchConfig(id, { basic_filter: { ...bf } })),
+        ids.slice(i, i + CHUNK).map(id => api.strategyPatchConfig(id, { basic_filter: basicOnly, params: paramPatch })),
       )
       failed += results.filter(r => r.status === 'rejected').length
       setApplyProgress({ done: Math.min(i + CHUNK, ids.length), total: ids.length, failed })
@@ -90,19 +107,72 @@ export function DefaultStrategyParamsDialog({ show, onClose }: Props) {
     storage.defaultStrategyBasicFilter.set(bf)
     qc.invalidateQueries({ queryKey: ['screener-strategies'] })
     setApplyPhase('idle')
+    // 配置变了但结果缓存不会自动作废 (后端已摘掉这批策略的旧结果),
+    // 这里触发一次重跑, 让页面数字立刻反映新参数。
+    onApplied?.(ids)
     if (failed === 0) {
-      toast(`已应用到全部 ${ids.length} 个策略，并保存为默认配置；重跑后生效`, 'success')
+      toast(`已应用到全部 ${ids.length} 个策略，并保存为默认配置；正在重跑`, 'success')
     } else {
       toast(`已应用 ${ids.length - failed}/${ids.length} 个策略（${failed} 个失败），并保存为默认配置`, 'error')
     }
   }
+
+  /** 把单个字段 (或一组字段, 如价格的 min/max) 应用到全部策略。 */
+  const applyFields = async (keys: (keyof DefaultStrategyBasicFilter)[], label: string) => {
+    const ids = strategyChoices.map(p => p.id)
+    if (!ids.length || applyingField) return
+    const patch: Record<string, any> = {}
+    for (const k of keys) patch[k] = bf[k]
+    // 乖离角只属于策略层: 单项应用时只写 params, 不进 basic_filter。
+    const isBias = keys.includes('bias_angle_max')
+    const paramPatch = isBias ? { bias_angle_max: bf.bias_angle_max } : null
+    setApplyingField(label)
+    let failed = 0
+    const CHUNK = 8
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const results = await Promise.allSettled(
+        ids.slice(i, i + CHUNK).map(id => api.strategyPatchConfig(id,
+          isBias
+            ? { params: paramPatch! }
+            : { basic_filter: patch },
+        )),
+      )
+      failed += results.filter(r => r.status === 'rejected').length
+    }
+    // 同步该项到默认配置, 之后新建策略沿用; 其它未应用的编辑不写入。
+    const saved = loadDefaultBasicFilter()
+    storage.defaultStrategyBasicFilter.set({ ...saved, ...patch })
+    qc.invalidateQueries({ queryKey: ['screener-strategies'] })
+    setApplyingField(null)
+    onApplied?.(ids)
+    if (failed === 0) {
+      toast(`已把「${label}」应用到全部 ${ids.length} 个策略，正在重跑`, 'success')
+    } else {
+      toast(`「${label}」已应用 ${ids.length - failed}/${ids.length} 个策略（${failed} 失败）`, 'error')
+    }
+  }
+
+  const ApplyFieldButton = ({ label, keys }: { label: string; keys: (keyof DefaultStrategyBasicFilter)[] }) => (
+    <button
+      type="button"
+      onClick={() => void applyFields(keys, label)}
+      disabled={!strategyCount || applyingField !== null}
+      title={`把「${label}」当前值应用到全部股票策略`}
+      className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-base px-1.5 py-0.5 text-[10px] text-muted hover:text-accent hover:border-accent/40 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+    >
+      {applyingField === label
+        ? <span className="h-2.5 w-2.5 rounded-full border border-accent/30 border-t-accent animate-spin" />
+        : <Check className="h-2.5 w-2.5" />}
+      应用
+    </button>
+  )
 
   return (
     <Modal
       onClose={onClose}
       labelledBy="default-strategy-params-title"
       overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm"
-      panelClassName="w-[460px] max-w-[92vw] max-h-[86vh] bg-surface/95 backdrop-blur-xl border border-border/50 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+      panelClassName="w-[520px] max-w-[94vw] max-h-[86vh] bg-surface/95 backdrop-blur-xl border border-border/50 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
     >
       {/* 标题 */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-border/50">
@@ -118,16 +188,54 @@ export function DefaultStrategyParamsDialog({ show, onClose }: Props) {
       {/* 内容 */}
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
         <p className="text-[11px] text-muted leading-relaxed">
-          之后新建的策略（含 AI 生成）将默认使用以下基础过滤参数；已存在的策略不受影响，可用下方「一键应用」批量同步，或逐策略修改。
+          之后新建的策略（含 AI 生成）将默认使用以下基础过滤参数；已存在的策略不受影响。
+          每行右侧「应用」只把该项同步到全部存量策略，底部「一键应用」则同步全部参数。
         </p>
         <div className="space-y-2">
-          <RangeField label="价格" minVal={bf.price_min} maxVal={bf.price_max} onMinChange={v => set('price_min', v)} onMaxChange={v => set('price_max', v)} unit="元" step="1" />
-          <RangeField label="流通市值" minVal={bf.float_cap_min != null ? bf.float_cap_min / 1e8 : null} maxVal={bf.float_cap_max != null ? bf.float_cap_max / 1e8 : null} onMinChange={v => set('float_cap_min', v != null ? v * 1e8 : null)} onMaxChange={v => set('float_cap_max', v != null ? v * 1e8 : null)} unit="亿" step="5" />
-          <RangeField label="成交额" minVal={bf.amount_min != null ? bf.amount_min / 1e8 : null} maxVal={bf.amount_max != null ? bf.amount_max / 1e8 : null} onMinChange={v => set('amount_min', v != null ? v * 1e8 : null)} onMaxChange={v => set('amount_max', v != null ? v * 1e8 : null)} unit="亿" step="0.5" />
-          <RangeField label="换手率" minVal={bf.turnover_min} maxVal={bf.turnover_max} onMinChange={v => set('turnover_min', v)} onMaxChange={v => set('turnover_max', v)} unit="%" step="0.5" />
+          <div className="flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <RangeField label="价格" minVal={bf.price_min} maxVal={bf.price_max} onMinChange={v => set('price_min', v)} onMaxChange={v => set('price_max', v)} unit="元" step="1" />
+            </div>
+            <ApplyFieldButton label="价格" keys={['price_min', 'price_max']} />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <RangeField label="流通市值" minVal={bf.float_cap_min != null ? bf.float_cap_min / 1e8 : null} maxVal={bf.float_cap_max != null ? bf.float_cap_max / 1e8 : null} onMinChange={v => set('float_cap_min', v != null ? v * 1e8 : null)} onMaxChange={v => set('float_cap_max', v != null ? v * 1e8 : null)} unit="亿" step="5" />
+            </div>
+            <ApplyFieldButton label="流通市值" keys={['float_cap_min', 'float_cap_max']} />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <RangeField label="成交额" minVal={bf.amount_min != null ? bf.amount_min / 1e8 : null} maxVal={bf.amount_max != null ? bf.amount_max / 1e8 : null} onMinChange={v => set('amount_min', v != null ? v * 1e8 : null)} onMaxChange={v => set('amount_max', v != null ? v * 1e8 : null)} unit="亿" step="0.5" />
+            </div>
+            <ApplyFieldButton label="成交额" keys={['amount_min', 'amount_max']} />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <RangeField label="换手率" minVal={bf.turnover_min} maxVal={bf.turnover_max} onMinChange={v => set('turnover_min', v)} onMaxChange={v => set('turnover_max', v)} unit="%" step="0.5" />
+            </div>
+            <ApplyFieldButton label="换手率" keys={['turnover_min', 'turnover_max']} />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-[88px] shrink-0 text-right text-[11px] leading-4 text-secondary">乖离角</span>
+            <input
+              type="number"
+              value={bf.bias_angle_max ?? ''}
+              onChange={e => set('bias_angle_max', e.target.value === '' ? null : Number(e.target.value))}
+              placeholder="1"
+              step="0.5"
+              title="乖离角 = ATAN((股价−MA)/MA)×180/π, 属策略层参数, 按策略自身 MA 计算: MA120 策略用 MA120, MA25 策略用 MA25。点应用只写各策略的策略参数, 不影响基础过滤。留空=不限。1° ≈ 乖离率 1.75%。"
+              className="h-7 w-[84px] rounded-[6px] border border-border bg-base px-2 text-center text-xs font-mono text-foreground focus:outline-none focus:border-accent/50"
+            />
+            <span className="shrink-0 text-[10px] text-muted">°</span>
+            <span className="min-w-0 flex-1 text-[10px] leading-tight text-muted">
+              策略层参数，按策略自身 MA 计算；应用只写策略参数
+            </span>
+            <ApplyFieldButton label="乖离角" keys={['bias_angle_max']} />
+          </div>
           <div className="flex items-start gap-1.5">
             <span className="text-[11px] text-secondary w-16 shrink-0 text-right pt-0.5">板块</span>
-            <div className="flex flex-wrap gap-0.5">
+            <div className="flex flex-1 flex-wrap gap-0.5">
               {ALL_BOARDS.map(b => {
                 const active = bf.boards.includes(b)
                 return (
@@ -136,11 +244,14 @@ export function DefaultStrategyParamsDialog({ show, onClose }: Props) {
                 )
               })}
             </div>
+            <ApplyFieldButton label="板块" keys={['boards']} />
           </div>
           <div className="flex items-center gap-1.5">
             <span className="text-[11px] text-secondary w-16 shrink-0 text-right">ST</span>
             <button onClick={() => set('exclude_st', !bf.exclude_st)}
               className={`px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${bf.exclude_st ? 'border-danger/40 bg-danger/10 text-danger' : 'border-border bg-base text-muted hover:border-danger/30'}`}>{bf.exclude_st ? '排除' : '包含'}</button>
+            <span className="flex-1" />
+            <ApplyFieldButton label="ST" keys={['exclude_st']} />
           </div>
         </div>
       </div>

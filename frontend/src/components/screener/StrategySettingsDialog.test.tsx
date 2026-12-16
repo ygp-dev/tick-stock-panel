@@ -170,26 +170,22 @@ it('renders section nav with 策略条件 page active by default', async () => {
   await render()
 
   expect(container.textContent).toContain('策略条件')
-  expect(container.textContent).toContain('策略权重')
   expect(container.textContent).toContain('风控触发')
+  // 评分已下线: 不再有「策略权重」分区
+  expect(container.textContent).not.toContain('策略权重')
   expect(container.textContent).toContain('基础参数')
   expect(container.textContent).toContain('叠加条件')
   // 默认页可见, 其他分区隐藏 (常驻挂载避免编辑草稿丢失)
   expect(pageHidden('决定哪些股票进入候选')).toBe(false)
-  expect(pageHidden('对通过筛选的候选按因子加权打分排序')).toBe(true)
   expect(pageHidden('控制买卖时点')).toBe(true)
 })
 
 it('switches pages through the nav rail', async () => {
   await render()
 
-  act(() => { findButton('策略权重').click() })
-  expect(pageHidden('对通过筛选的候选按因子加权打分排序')).toBe(false)
-  expect(pageHidden('决定哪些股票进入候选')).toBe(true)
-
   act(() => { findButton('风控触发').click() })
   expect(pageHidden('控制买卖时点')).toBe(false)
-  expect(pageHidden('对通过筛选的候选按因子加权打分排序')).toBe(true)
+  expect(pageHidden('决定哪些股票进入候选')).toBe(true)
 })
 
 it('shows unsaved-change hint on edit and clears it when reverted', async () => {

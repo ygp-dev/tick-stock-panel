@@ -22,19 +22,42 @@ from typing import Literal
 from tivelo_backtest.research.catalog import (
     FactorSpec,
     _base,
-    _financial,
     _virtual,
 )
 
 Kind = Literal["base", "virtual", "composite", "custom"]
 Direction = Literal["high", "low", "none"]
 Unit = Literal["ratio", "pct", "score", "count", "days", "currency", "none"]
-PitSource = Literal["financial_announce", "share_capital_announce", "none"]
+PitSource = Literal["financial_announce", "share_capital_announce", "event_announce", "none"]
 Stability = Literal["stable", "experimental", "deprecated"]
 
 _ALL_ASSETS = frozenset({"stock", "etf"})
 _STOCK_ONLY = frozenset({"stock"})
 RAW_CLOSE_FACTORS = frozenset({"pb_latest", "vwap_bias", "log_float_mv"})
+
+
+def _financial(
+    fid: str, label: str, desc: str, *, scale_free: bool = True, unit: Unit = "none"
+) -> FactorSpec:
+    """财务因子工厂。
+
+    共用研究包提供的 _financial 不接受额外字段, 而平台需要 scale_free / unit
+    (财务绝对值因子不参与截面排序)。这里保留同一构造语义并补齐这两个字段。
+    """
+    return FactorSpec(
+        id=fid, label=label, group="财务", formula_text=desc,
+        kind="base", pit=True, pit_source="financial_announce", asset_types=_STOCK_ONLY,
+        scale_free=scale_free, unit=unit,
+    )
+
+
+def _event(fid: str, label: str, desc: str, *, unit: Unit = "none") -> FactorSpec:
+    """区间型事件因子: 事件只在执行期 [公告日+1, 结束日] 内成立, 区间外归零。"""
+    return FactorSpec(
+        id=fid, label=label, group="事件", formula_text=desc,
+        kind="base", pit=True, pit_source="event_announce",
+        asset_types=_STOCK_ONLY, unit=unit,
+    )
 
 
 # 顺序即历史 FACTOR_COLUMNS 顺序 (mining_schedule 取前 48 个, 不得重排)。
@@ -260,6 +283,54 @@ _CATALOG: tuple[FactorSpec, ...] = (
         "kdj_kd_diff", "KDJ K-D差", "趋势",
         "KDJ K值 - D值, 正值代表快线在慢线上方",
         deps=frozenset({"kdj_k", "kdj_d"}),
+    ),
+    # --- 财务扩展 (2026-12-08): 扣非与现金流质量。追加在末尾, 不重排前 48 个 ---
+    _financial(
+        "deducted_net_income_yoy_latest", "扣非净利增速(最新公告)",
+        "最新已公告扣非归母净利润同比(%); 剔除一次性损益后的真实盈利变化",
+    ),
+    _financial(
+        "deducted_net_margin_latest", "扣非净利率(最新公告)",
+        "最新已公告扣非净利润 / 营业收入 x 100 (%)",
+    ),
+    _financial(
+        "ocf_to_revenue_latest", "经营现金流营收比(最新公告)",
+        "最新已公告经营活动现金流净额 / 营业收入 (小数); 衡量收入的现金含量",
+    ),
+    _financial(
+        "ocf_to_net_income_latest", "现金流净利比(最新公告)",
+        "最新已公告经营活动现金流净额 / 归母净利润; 大于 1 说明利润有现金支撑",
+    ),
+    # --- 事件 (区间型, 仅股票; 2026-12-08): 减持计划执行期 ---
+    _event(
+        "reduce_plan_active", "减持计划执行中",
+        "当日是否处于某笔股东减持计划的执行期内 (公告后第 15 个交易日起算, 1/0); "
+        "区间外为 0, 未采集覆盖期为 null",
+    ),
+    _event(
+        "reduce_plan_count_active", "在执行减持计划数",
+        "当日仍然有效的减持计划条数 (0/1/2...); 多位股东同时减持代表更强的供给压力",
+        unit="count",
+    ),
+    # --- 财务绝对值 (2026-12-08 追加, 置于末尾不重排前序因子) ---
+    # 策略里「扣非净利润为正」「经营现金流净额为正」按绝对值判定才与规则字面一致;
+    # 用扣非净利率 / 现金流营收比 做代理虽符号等价 (营收>0 时), 但比率列为空
+    # 而绝对值为正的标的会被误剔 (全市场约 10 只)。
+    _financial(
+        "deducted_net_income_latest", "扣非净利润(最新公告)",
+        "最新已公告扣非归母净利润 (元); 绝对值, 不参与截面排序",
+        scale_free=False, unit="currency",
+    ),
+    _financial(
+        "operating_cash_flow_latest", "经营现金流净额(最新公告)",
+        "最新已公告经营活动产生的现金流量净额 (元); 绝对值, 不参与截面排序",
+        scale_free=False, unit="currency",
+    ),
+    # --- 解禁窗口 (2026-12-13): 区间已由 share_unlock_sync 展开为解禁日 ±1 个自然月 ---
+    _event(
+        "share_unlock_window_active", "前后一月内有解禁",
+        "当日落在任一限售股解禁日的前 1 个自然月至后 1 个自然月区间内 (1/0); "
+        "区间外为 0, 未采集覆盖期为 null",
     ),
 )
 

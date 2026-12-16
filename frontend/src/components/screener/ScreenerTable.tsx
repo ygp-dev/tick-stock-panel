@@ -3,7 +3,7 @@
  *
  * 表格骨架（表头排序/sticky/遍历）由共享的 StockDataTable 承担；本组件只负责
  * 策略页特有的单元格内容：symbol 列（含加自选按钮 + 失效行灰显）、strategies、
- * score、signals、candle、ext 列。其余纯数据列（价格/指标/财务…）交给共享原语。
+ * signals、candle、ext 列。其余纯数据列（价格/指标/财务…）交给共享原语。
  */
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import { Check, Plus, Eye, EyeOff, RefreshCw, ListCollapse, ListTree } from 'lucide-react'
@@ -357,20 +357,6 @@ export function ScreenerTable({
         return (
           <td key={col.id} className="px-3 py-2">
             {renderTagList(tags, col, expanded, () => toggleExpand(cellKey), STRATEGY_TAG_CLS, undefined, maxTags)}
-          </td>
-        )
-      }
-      case 'score': {
-        const numCls = 'px-3 py-2 text-right num tabular-nums'
-        return (
-          <td key={col.id} className={numCls}>
-            {r.score != null ? (
-              <span className={r.score >= 70 ? 'text-accent font-medium' : r.score >= 50 ? 'text-amber-400' : 'text-secondary'}>
-                {Number(r.score).toFixed(1)}
-              </span>
-            ) : (
-              <span className="text-muted">—</span>
-            )}
           </td>
         )
       }

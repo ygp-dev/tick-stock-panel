@@ -58,35 +58,18 @@ def test_quote_factors_match_across_frame_matrix_and_cache(factor, expected, fal
     assert "raw_close" not in scoring_dependencies({"rsi_14": 1.0})
 
 
-def test_virtual_scoring_is_shared_and_does_not_add_virtual_column():
+def test_realtime_strategy_no_longer_applies_scoring():
+    """评分已下线: 策略选股引擎不再提供 _apply_scoring, 也不产出 score 列。"""
+    assert not hasattr(StrategyEngine, "_apply_scoring")
+    assert not hasattr(StrategyEngine, "_materialize_scoring_frames")
+
     weights = {"ma20_bias": 0.6, "vol_ratio_5d": 0.4}
-    realtime = StrategyEngine._apply_scoring(_candidates(), weights)
     strategy = SimpleNamespace(meta={"scoring": weights, "order_by": "score"})
     backtest = StrategyBacktestService._apply_score(_candidates(), strategy, None)
 
-    assert realtime["score"].to_list() == pytest.approx([40.0, 60.0])
+    # 回测侧的评分仍保留(基础设施未删除), 且不会把虚拟因子列写进结果。
     assert backtest["score"].to_list() == pytest.approx([40.0, 60.0])
-    assert "ma20_bias" not in realtime.columns
     assert "ma20_bias" not in backtest.columns
-
-
-def test_scoring_reweights_only_available_fields():
-    scored = StrategyEngine._apply_scoring(
-        _candidates().drop("ma20"),
-        {"ma20_bias": 0.6, "vol_ratio_5d": 0.4},
-    )
-
-    assert scored["score"].to_list() == pytest.approx([100.0, 0.0])
-
-
-def test_scoring_can_prefer_lower_factor_values():
-    scored = StrategyEngine._apply_scoring(
-        _candidates(),
-        {"ma20_bias": 0.6, "vol_ratio_5d": 0.4},
-        {"ma20_bias": "low"},
-    )
-
-    assert scored["score"].to_list() == pytest.approx([100.0, 0.0])
 
 
 def test_backtest_scoring_uses_saved_direction_and_replacement():
@@ -109,7 +92,8 @@ def test_backtest_scoring_uses_saved_direction_and_replacement():
     assert scored["score"].to_list() == pytest.approx([0.0, 100.0])
 
 
-def test_realtime_scoring_materializes_rolling_factor_from_history():
+def test_factor_materialization_still_available_after_scoring_removal():
+    """评分已下线, 但 scoring.py 的因子物化仍保留(回测/因子/挖掘共用)。"""
     start = date(2024, 1, 1)
     history = pl.DataFrame({
         "symbol": [symbol for offset in range(11) for symbol in ("A", "B")],
@@ -120,17 +104,9 @@ def test_realtime_scoring_materializes_rolling_factor_from_history():
             for symbol in ("A", "B")
         ],
     })
-    current = history.filter(pl.col("date") == start + timedelta(days=10))
 
-    scored_current, scored_history = StrategyEngine._materialize_scoring_frames(
-        current,
-        history,
-        {"vol_ratio_10d": 1.0},
-    )
+    scored_history = materialize_scoring_columns(history, ["vol_ratio_10d"])
 
-    assert scored_current is not None
-    assert scored_history is not None
-    assert scored_current.sort("symbol")["vol_ratio_10d"].to_list() == pytest.approx([2.0, 1.0])
     assert scored_history["vol_ratio_10d"].drop_nulls().len() == 2
 
 

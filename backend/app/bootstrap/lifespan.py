@@ -296,11 +296,29 @@ async def _bootstrap_market_and_schedulers(
     pull_scheduler.refresh(store.data_dir)
     app.state.pull_scheduler = pull_scheduler
 
-    # 财务数据 (需 Expert 套餐): 仅初始化调度器供手动同步
+    # 财务数据: 每周自动同步一次 (启动后 60s 首跑), 手动同步接口仍保留。
+    # 主源 (fuyao/TickFlow, 需 Expert 套餐) 决定标的与期数; 东财 F10 补充通道
+    # 补主源缺失的列 (扣非净利润、扣非同比、经营现金流净额)。不自动跑会导致
+    # 财报季新披露期不落库, 选股与 AI 精选长期消费旧财务快照且不报错。
     from app.services.financial_sync import financial_scheduler
 
-    financial_scheduler.start(store.data_dir, capset)
+    financial_scheduler.start(store.data_dir, capset, auto_schedule=True)
     app.state.financial_scheduler = financial_scheduler
+
+    # 东财资金流当日快照: 交易日 15:30 自动同步, 供策略资金面评分使用。
+    # push2 为公开数据无需 API Key; 当日截面独立于财务调度。
+    from app.services.capital_flow_sync import capital_flow_scheduler
+
+    capital_flow_scheduler.start(store.data_dir)
+    app.state.capital_flow_scheduler = capital_flow_scheduler
+
+    # 限售股解禁日历: 每日 15:40 自动同步 (启动后若超过 20h 未同步先补跑一次)。
+    # 解禁日是事前公告的确定日程, 需要同时覆盖历史与未来, 否则「后一个月内解禁」
+    # 会在新公告披露后漏判。数据落在 data/events/share_unlock, 由事件因子消费。
+    from app.services.share_unlock_sync import share_unlock_scheduler
+
+    share_unlock_scheduler.start(store.data_dir)
+    app.state.share_unlock_scheduler = share_unlock_scheduler
 
     # 自愈看门狗: 探测 polars 闸与写锁, 僵死时退出交由 supervisor 拉起
     from app.watchdog import start_watchdog
@@ -504,6 +522,12 @@ async def _shutdown_runtime(
     fsc = getattr(app.state, "financial_scheduler", None)
     if fsc:
         fsc.stop()
+    cfs = getattr(app.state, "capital_flow_scheduler", None)
+    if cfs:
+        cfs.stop()
+    sus = getattr(app.state, "share_unlock_scheduler", None)
+    if sus:
+        sus.stop()
     qs = getattr(app.state, "quote_service", None)
     if qs:
         qs.stop()

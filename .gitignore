@@ -99,6 +99,12 @@ docs/zhihu/
 # ===== 用户自定义策略(私有,不开源) =====
 data/strategies/custom/
 
+# ===== 核心策略引擎(私有,不入库;仅保留本地) =====
+backend/app/strategy/signal_lib.py
+backend/app/strategy/engine.py
+backend/app/strategy/config.py
+backend/app/strategy/scoring.py
+
 # ===== 临时 / 调试产物 =====
 backend._recheck*.py
 backend/_verify*.py
@@ -123,3 +129,11 @@ reports/cursor_tickflow_pro_rate_limit_p0.bundle
 
 # 协议变更工作文档 (含贡献者个人信息, 自述不入库 — CONTRIBUTING §8/§14.4)
 relicensing/
+
+# 本机启动脚本(含本机 Docker 路径, 不入库)
+start.bat
+stop.bat
+start-source.bat
+
+# 本机 Docker 镜像构建用的前端产物目录(非源码)
+frontend/dist_build/

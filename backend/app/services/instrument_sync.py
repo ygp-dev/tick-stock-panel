@@ -77,8 +77,14 @@ def sync_instruments(data_dir: Path) -> int:
     """全量同步标的维表 → data/instruments/instruments.parquet。
 
     返回写入的行数。
+
+    单交易所失败(异常或返回空)时不丢该交易所: 维表是覆盖式写入, 若某交易所
+    本次拉取失败就整表写回, 该交易所全部标的会凭空消失, 依赖板块/标的池的
+    策略与页面会静默少一大片(2026-12-08 就发生过上交所整段丢失)。因此失败
+    的交易所会沿用既有维表里的行, 只在全部交易所都失败时不动文件。
     """
     all_rows = _fetch_instruments_via_provider()
+    failed_exchanges: set[str] = set()
     if all_rows is None:
         # 未命中非 tickflow provider → 走 tickflow 直连
         tf = get_client()
@@ -88,17 +94,24 @@ def sync_instruments(data_dir: Path) -> int:
         for ex in _EXCHANGES:
             try:
                 items = tf.exchanges.get_instruments(ex, instrument_type="stock")
-                if items:
-                    all_rows.extend(_flatten_instruments(items, current_limits=current_limits))
-                    logger.info("instruments %s: %d stocks", ex, len(items))
             except Exception as e:
                 logger.warning("get_instruments(%s) failed: %s", ex, e)
+                failed_exchanges.add(ex)
+                continue
+            if not items:
+                logger.warning("get_instruments(%s) 返回空列表, 视为失败", ex)
+                failed_exchanges.add(ex)
+                continue
+            all_rows.extend(_flatten_instruments(items, current_limits=current_limits))
+            logger.info("instruments %s: %d stocks", ex, len(items))
 
     if not all_rows:
+        logger.error("instruments 同步: 全部交易所拉取失败, 保留现有维表不动")
         return 0
 
     df = pl.DataFrame(all_rows)
     df = _preserve_instrument_fields(df, data_dir)
+    df = _carry_over_failed_exchanges(df, failed_exchanges, data_dir)
     df = df.with_columns(pl.lit(cn_today()).alias("as_of"))
 
     out = data_dir / "instruments" / "instruments.parquet"
@@ -172,6 +185,54 @@ def _preserve_instrument_fields(df: pl.DataFrame, data_dir: Path) -> pl.DataFram
             "instruments provider 缺 %s, 已逐行从历史维表补全 (首列非空 %d/%d)",
             "/".join(filled), restored, merged.height,
         )
+    return merged
+
+
+def _carry_over_failed_exchanges(
+    df: pl.DataFrame,
+    failed_exchanges: set[str],
+    data_dir: Path,
+) -> pl.DataFrame:
+    """本次拉取失败的交易所, 沿用既有维表里的行, 避免整交易所被覆盖掉。
+
+    维表是「全量覆盖写」: 少了某个交易所不像增量缺一天, 而是该交易所所有标的
+    从标的池消失 (basic_filter / boards / 池内选股全部跟着少), 而且没有任何报错。
+    这里把失败交易所的旧行补回, 只补不删; 完全拉不到的交易所才真的少掉。
+    """
+    if not failed_exchanges:
+        return df
+    path = data_dir / "instruments" / "instruments.parquet"
+    if not path.exists():
+        return df
+    try:
+        existing = pl.read_parquet(path, glob=False)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("instruments 历史维表读取失败, 无法沿用失败交易所: %s", e)
+        return df
+    if "exchange" not in existing.columns or "symbol" not in existing.columns:
+        return df
+
+    keep = existing.filter(pl.col("exchange").is_in(sorted(failed_exchanges)))
+    if keep.is_empty():
+        logger.warning(
+            "instruments 同步: %s 拉取失败, 且历史维表无这些交易所的行, 本次将缺失",
+            "/".join(sorted(failed_exchanges)),
+        )
+        return df
+
+    # 按目标 schema 对齐 (缺列补 null, 多余列丢弃), 避免 concat 因列集不同而报错
+    keep = keep.select([c for c in df.columns if c in keep.columns])
+    for col in df.columns:
+        if col not in keep.columns:
+            keep = keep.with_columns(pl.lit(None).cast(df.schema[col]).alias(col))
+    keep = keep.select(df.columns)
+
+    merged = pl.concat([df, keep], how="vertical_relaxed")
+    merged = merged.unique(subset=["symbol"], keep="first")
+    logger.warning(
+        "instruments 同步: %s 拉取失败, 已沿用历史维表 %d 行 (合并后共 %d 行)",
+        "/".join(sorted(failed_exchanges)), keep.height, merged.height,
+    )
     return merged
 
 

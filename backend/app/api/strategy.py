@@ -111,6 +111,16 @@ def _cleanup_deleted_strategy(request: Request, strategy_id: str) -> list[str]:
     data_dir = _data_dir(request)
     warnings: list[str] = []
 
+    # 级联清掉策略库(档案库/池)里的库级记录: 只删源文件而不清 meta 的话,
+    # 下次启动 sync_known_ids 仍会按引擎 ID 重新登记, 表现为"删了又回到策略库"。
+    # 记录不存在时静默跳过(该策略可能从未入过库)。
+    try:
+        strategy_pool.discard_record(strategy_id)
+    except KeyError:
+        pass
+    except Exception as e:
+        warnings.append(f"策略库记录清理失败: {e}")
+
     try:
         strategy_config.delete_override(data_dir, strategy_id)
     except Exception as e:
@@ -244,7 +254,9 @@ def _strategy_detail(
         "trailing_take_profit_activate": overrides.get("trailing_take_profit_activate", getattr(s, "trailing_take_profit_activate", None)) if overrides else getattr(s, "trailing_take_profit_activate", None),
         "trailing_take_profit_drawdown": overrides.get("trailing_take_profit_drawdown", getattr(s, "trailing_take_profit_drawdown", None)) if overrides else getattr(s, "trailing_take_profit_drawdown", None),
         "max_hold_days": max_hold_days,
-        "order_by": s.meta.get("order_by", "score"),
+        # 评分已下线: 默认按策略自身返回顺序 (signal_lib 内按信号新鲜度+量比排好)
+        "order_by": s.meta.get("order_by") or "",
+
         "descending": s.meta.get("descending", True),
         "limit": s.meta.get("limit", 30),
         "display_limit": overrides.get("display_limit") if overrides and "display_limit" in overrides else None,
@@ -299,6 +311,18 @@ class AIIterateRequest(BaseModel):
     rules: str = ""
     execution_backend: Literal["polars_expr", "matrix_native", "minute_filter"] = "polars_expr"
     max_rounds: int = Field(default=4, ge=1, le=10)
+
+
+class AIParamIterateRequest(BaseModel):
+    """已有策略的 AI 参数迭代请求 — 只读回测寻优, 不生成/修改任何代码。"""
+    strategy_id: str
+    instruction: str = ""       # 用户补充的优化意图 (如"看重夏普、控制回撤")
+    objective: str = "sharpe"   # 目标指标 id
+    max_trials: int = Field(default=6, ge=2, le=12)
+    param_ids: list[str] = []   # 限定参与迭代的参数 id; 空=全部可调参数
+    asset_type: str = "stock"
+    start: str | None = None
+    end: str | None = None
 
 
 class AISaveRequest(BaseModel):
@@ -507,7 +531,37 @@ def save_config(req: SaveConfigRequest, request: Request):
     # 否则策略页读到旧缓存。仅在实际变化时清, 不波及普通保存。
     if _overlay_changed(old.get("overlay_filter"), overrides.get("overlay_filter")):
         _invalidate_strategy_runtime(request)
+    else:
+        _drop_stale_result_cache(request, req.strategy_id, old, overrides)
     return {"ok": True}
+
+
+# 影响选股结果的配置项: 任一项变化, 缓存里那份结果就不再代表当前配置。
+_RESULT_AFFECTING_CONFIG_KEYS = (
+    "basic_filter",
+    "params",
+    "scoring",
+    "scoring_directions",
+    "scoring_replace",
+    "overlay_filter",
+    "display_limit",
+)
+
+
+def _drop_stale_result_cache(request: Request, strategy_id: str, old: dict, new: dict) -> None:
+    """配置变化后摘掉该策略的旧结果缓存。
+
+    策略结果缓存 (strategy_cache.json) 不记录配置指纹, 配置改了仍会原样返回,
+    表现为「参数已应用但页面数字没变」。这里只摘该策略, 不整页清空, 重跑后写回。
+    """
+    from app.services import strategy_cache
+
+    def _norm(value):
+        return value if value else None
+
+    if all(_norm(old.get(k)) == _norm(new.get(k)) for k in _RESULT_AFFECTING_CONFIG_KEYS):
+        return
+    strategy_cache.drop_strategies(_data_dir(request), [strategy_id])
 
 
 @router.patch("/config")
@@ -516,17 +570,46 @@ def patch_config(req: SaveConfigRequest, request: Request):
     strategy = _get_public_strategy(engine, req.strategy_id)
     data_dir = _data_dir(request)
     overrides = strategy_config.load_override(data_dir, req.strategy_id)
+    old_cfg = dict(overrides)
     old_overlay = overrides.get("overlay_filter")
-    overrides.update(req.overrides)
+    incoming = dict(req.overrides or {})
+    # basic_filter 做字段级合并: 「默认基础参数」里可逐项应用到全部策略,
+    # 只发单个键时不应把该策略已有的其它基础过滤覆盖掉。
+    if isinstance(incoming.get("basic_filter"), dict):
+        merged_bf = dict(overrides.get("basic_filter") or {})
+        merged_bf.update(incoming["basic_filter"])
+        # 已下线: 「MA25 角度」(ma25_slope_min)、「MA25 价差(元)」(ma25_gap_max)、
+        # 「价差角度」(price_angle_diff_max)。历史配置残留的键一律清掉。
+        # bias_angle_max 也清掉: 乖离角属策略层参数 (params), 基础层不做该限制。
+        merged_bf.pop("ma25_slope_min", None)
+        merged_bf.pop("ma25_gap_max", None)
+        merged_bf.pop("price_angle_diff_max", None)
+        merged_bf.pop("bias_angle_max", None)
+        incoming["basic_filter"] = merged_bf
+    # params 同样做字段级合并: 「默认基础参数」的一键应用会写入策略级
+    # 的 bias_angle_max, 只发这一项时不能把该策略其它已调参数冲掉。
+    if isinstance(incoming.get("params"), dict):
+        merged_params = dict(overrides.get("params") or {})
+        merged_params.update(incoming["params"])
+        incoming["params"] = merged_params
+    overrides.update(incoming)
+    # 参数里已下线的 ma_slope_min (均线自身角度)、price_angle_diff_max (旧价差角度) 一并清掉
+    if isinstance(overrides.get("params"), dict):
+        overrides["params"].pop("ma_slope_min", None)
+        overrides["params"].pop("price_angle_diff_max", None)
+    # 参数/基础过滤被清空时不要留空壳键
+    if "basic_filter" in overrides and not overrides["basic_filter"]:
+        overrides.pop("basic_filter")
+    if "params" in overrides and not overrides["params"]:
+        overrides.pop("params")
     _validate_scoring_config(overrides)
     _validate_overlay_filter(strategy, overrides)
-    strategy_config.save_override(
-        data_dir,
-        req.strategy_id,
-        _strip_defaults(req.strategy_id, overrides, engine),
-    )
+    stripped = _strip_defaults(req.strategy_id, overrides, engine)
+    strategy_config.save_override(data_dir, req.strategy_id, stripped)
     if _overlay_changed(old_overlay, overrides.get("overlay_filter")):
         _invalidate_strategy_runtime(request)
+    else:
+        _drop_stale_result_cache(request, req.strategy_id, old_cfg, stripped)
     return {"ok": True}
 
 
@@ -1224,6 +1307,70 @@ async def ai_iterate(req: AIIterateRequest, request: Request):
     return result
 
 
+@router.post("/ai/iterate-params")
+async def ai_iterate_params(req: AIParamIterateRequest, request: Request):
+    """已有策略的 AI 参数迭代 — 只读回测寻优, 不改代码、不写 override、不自动上线。"""
+    from app.services.ai_provider import AIToolProtocolError, supports_ai_tools
+    from app.strategy.param_iterator import AIParamIterator
+
+    if not supports_ai_tools():
+        raise HTTPException(
+            status_code=400,
+            detail="当前 AI 接入不支持工具调用，请选择支持工具调用的 AI 接入方式",
+        )
+
+    engine = _get_engine(request)
+    data_dir = _data_dir(request)
+    try:
+        from app.strategy import config as strategy_config
+
+        s = _get_public_strategy(engine, req.strategy_id)
+        overrides = strategy_config.load_override(data_dir, req.strategy_id) or {}
+
+        # 参数定义 + 当前生效值 (用户保存的 override 覆盖 META 默认值)
+        all_params = s.meta.get("params", [])
+        if req.param_ids:
+            wanted = set(req.param_ids)
+            param_defs = [p for p in all_params if p.get("id") in wanted]
+        else:
+            param_defs = all_params
+        base_params = {p["id"]: p["default"] for p in param_defs if p.get("id")}
+        saved_params = overrides.get("params") or {}
+        for k in list(base_params):
+            if k in saved_params:
+                base_params[k] = saved_params[k]
+
+        instruction = req.instruction.strip() or "在控制最大回撤的前提下提升该目标指标。"
+        prompt = (
+            f"策略: {s.meta.get('name') or req.strategy_id} (id={req.strategy_id})\n"
+            f"策略说明: {s.meta.get('description') or '无'}\n"
+            f"优化目标: {req.objective} ({'越小越好' if req.objective == 'max_drawdown' else '越大越好'})\n"
+            f"用户补充意图: {instruction}\n\n"
+            f"可调参数 (id / 当前值 / 范围 / 类型):\n"
+            + "\n".join(
+                f"- {p.get('id')}: 当前={base_params.get(p.get('id'))}, "
+                f"范围=[{p.get('min')}, {p.get('max')}], 类型={p.get('type') or 'number'}"
+                for p in param_defs
+            )
+            + "\n\n基线已回测并附后, 请在对照下有界地尝试改进组合。"
+        )
+
+        iterator = AIParamIterator(max_trials=req.max_trials)
+        return await iterator.iterate(
+            prompt,
+            engine=engine, data_dir=str(data_dir), repo=request.app.state.repo,
+            strategy_id=req.strategy_id,
+            param_defs=param_defs, base_params=base_params,
+            objective=req.objective, start=req.start, end=req.end,
+            asset_type=req.asset_type,
+        )
+    except (ValueError, RuntimeError, AIToolProtocolError) as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except Exception:
+        logger.exception("AI 参数迭代失败")
+        raise HTTPException(status_code=500, detail="AI 参数迭代失败, 请稍后重试")
+
+
 @router.post("/code/validate")
 def validate_strategy_code(req: StrategyCodeValidateRequest, request: Request):
     try:
@@ -1275,8 +1422,7 @@ META = {{
           "default": {int(min_confirm)!r}, "min": 0}},
     ],
     "scoring": {{}},
-    "order_by": "score",
-    "descending": True,
+    "order_by": None,
     "limit": 100,
     "children": [
         {children_json}

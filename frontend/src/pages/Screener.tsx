@@ -27,6 +27,7 @@ import { ScreenerTable } from '@/components/screener/ScreenerTable'
 import type { MiniIntradayYMode } from '@/components/stock-table/MiniIntraday'
 import {
   ScreenerFilter as ScreenerFilterType,
+  TopicGroup,
   defaultFilter,
   filterActive,
   countActiveFilters,
@@ -36,6 +37,7 @@ import {
   saveScreenerFilter,
   mergeExtColumnsParam,
   hasPendingFilterExtData,
+  defaultTopicSelection,
   FilterPanel,
 } from '@/components/screener/ScreenerFilter'
 import { StrategySettingsDialog } from '@/components/screener/StrategySettingsDialog'
@@ -171,6 +173,8 @@ export function Screener() {
   const [showAll, setShowAll] = useState(false)
   const [showFilter, setShowFilter] = useState(false)
   const [filter, setFilter] = useState<ScreenerFilterType>(loadScreenerFilter)
+  // ETF/分钟实时单跑的扩展字段补拉去重 (按 asOf|资产|策略|周期|extColumns 记 key)
+  const extRunRefetchRef = useRef<string>('')
   const runAllDateRef = useRef<string | null>(null)
   const minuteRunDateRef = useRef<string | null>(null)
   const qc = useQueryClient()
@@ -201,10 +205,30 @@ export function Screener() {
   const dailyKVisible = !!candleColumn && dailyKChartVisible
   const includeCandleEvents = dailyKVisible && eventColors
 
+  // 题材过滤清单 (data/topic_groups.json, 可编辑即时生效)
+  const topicGroupsQuery = useQuery({
+    queryKey: ['screener', 'topic-groups'],
+    queryFn: api.screenerTopicGroups,
+    staleTime: 60_000,
+  })
+  const topicGroups = useMemo<TopicGroup[]>(() => topicGroupsQuery.data?.topics ?? [], [topicGroupsQuery.data])
+
+  // 题材默认勾选: 首次加载清单后自动全选全部可用题材, 让所有策略默认带题材过滤。
+  // 播种标记持久化: 用户后续手动勾选/清空一律尊重, 刷新不再回填。
+  useEffect(() => {
+    if (topicGroups.length === 0) return
+    if (storage.screenerTopicsSeeded.get(false) === true) return
+    const defaults = defaultTopicSelection(topicGroups, false)
+    if (!defaults) return
+    storage.screenerTopicsSeeded.set(true)
+    setFilter(prev => ({ ...prev, topics: defaults }))
+  }, [topicGroups])
+
   // 过滤字段也要取。列的拖动顺序不影响请求或缓存键。
+  // 本地叠加题材过滤所需的扩展列 (topicGroups)，与过滤条件字段一并并入。
   const fieldsFor = useCallback((cols: ColumnConfig[]) =>
-    mergeExtColumnsParam(buildExtColumnsParam(cols, extTables), filter, cols, extTables)
-      .split(',').sort().join(','), [filter, extTables])
+    mergeExtColumnsParam(buildExtColumnsParam(cols, extTables), filter, cols, extTables, topicGroups)
+      .split(',').sort().join(','), [filter, extTables, topicGroups])
   const extColumnsParam = useMemo(() => fieldsFor(columns), [fieldsFor, columns])
 
   // 各策略命中数 (进入页面自动跑)
@@ -301,8 +325,8 @@ export function Screener() {
 
   const { result, projection } = useResultExt(selectedResult, assetType, extColumnsParam, hasCachedDetail)
   const filteredRows = useMemo(
-    () => (result ? applyFilter(result.rows, filter, extTables) : []),
-    [result, filter, extTables],
+    () => (result ? applyFilter(result.rows, filter, extTables, topicGroups) : []),
+    [result, filter, extTables, topicGroups],
   )
 
   const strategyPresets = useMemo(
@@ -665,19 +689,18 @@ export function Screener() {
       .map(([, row]) => ({ ...row, _expired: true }))
   }, [singleCachedQuery.data, result, asOf, assetType, extColumnsParam])
 
-  // 表头排序（受控）：用户点击列则按该列；未点时下方按评分默认降序
+  // 表头排序（受控）：用户点击列则按该列；未点时保持后端返回顺序 (评分已下线, 信号新鲜度优先)
+  // 排序状态按列配置作用域隔离 (activeProfile.id), 切换策略不串扰；隐藏列的排序自动失效。
   const { sort: currentSort, toggle, sortRows } = useTableSort(undefined, activeProfile.id)
   const sort = currentSort && columns.some(c => c.id === currentSort.key && c.visible) ? currentSort : null
 
   // 当前显示的行数据 (全部模式 或 单策略模式) + 失效行
   const displayRows = useMemo(() => {
     let rows = showAll
-      ? applyFilter(allRows, filter, extTables)
+      ? applyFilter(allRows, filter, extTables, topicGroups)
       : filteredRows
-    // 排序：用户点了表头则按该列，否则默认评分降序
-    rows = sort
-      ? sortRows(rows, columns)
-      : [...rows].sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
+    // 排序：用户点了表头则按该列，否则沿用后端顺序
+    if (sort) rows = sortRows(rows, columns)
     const limit = !showAll && activeStrategy
       ? strategyLimits[activeStrategy] ?? null
       : null
@@ -690,7 +713,7 @@ export function Screener() {
       }
     }
     return mainRows
-  }, [showAll, allRows, filteredRows, filter, extTables, activeStrategy, strategyLimits, expiredRows, sort, sortRows, columns])
+  }, [showAll, allRows, filteredRows, filter, extTables, topicGroups, activeStrategy, strategyLimits, expiredRows, sort, sortRows, columns])
 
   // 批量日k数据 (仅当蜡烛图可见时加载，省请求)
   const dailyKSymbols = useMemo(
@@ -914,13 +937,25 @@ export function Screener() {
       && run.variables.assetType === assetType && run.variables.date === asOf && run.data.as_of === asOf) setResult(run.data)
   }, [run.data, run.variables, activeStrategy, asOf, assetType, showAll])
 
+  // ETF / 分钟策略走实时单跑 (不经过 singleCachedQuery): 新增扩展字段过滤条件时自动补拉一次
+  useEffect(() => {
+    if (showAll || !activeStrategy || !result || result.strategy !== activeStrategy) return
+    if (assetType === 'stock' && activeStrategyTimeframe === '1d') return
+    if (run.isPending || !extSchema.isSuccess) return
+    if (!hasPendingFilterExtData(result.rows, filter, extTables, topicGroups)) return
+    const key = `${asOf}|${assetType}|${activeStrategy}|${activeStrategyTimeframe}|${extColumnsParam}`
+    if (extRunRefetchRef.current === key) return
+    extRunRefetchRef.current = key
+    run.mutate({ id: activeStrategy, date: asOf, assetType, timeframe: activeStrategyTimeframe, ensure: true })
+  }, [showAll, activeStrategy, result, assetType, activeStrategyTimeframe, asOf, run, extSchema.isSuccess, filter, extTables, topicGroups, extColumnsParam])
+
   const rawResultRows = showAll ? allRows : (result?.rows ?? [])
   const readingSelection = run.isPending || singleCachedQuery.isFetching || summaryQuery.isFetching
     || profiles.isPending || runAll.isPending || (!!activeStrategy && pendingRunIds.has(activeStrategy))
   const extFilterPending = useMemo(
-    () => hasPendingFilterExtData(rawResultRows, filter, extTables)
+    () => hasPendingFilterExtData(rawResultRows, filter, extTables, topicGroups)
       && (showAll ? fullCachedQuery.isFetching : (singleCachedQuery.isFetching || run.isPending || projection.isFetching)),
-    [rawResultRows, filter, extTables, showAll, fullCachedQuery.isFetching, singleCachedQuery.isFetching, run.isPending, projection.isFetching],
+    [rawResultRows, filter, extTables, topicGroups, showAll, fullCachedQuery.isFetching, singleCachedQuery.isFetching, run.isPending, projection.isFetching],
   )
   const isFilterActive = useMemo(() => filterActive(filter, extTables), [filter, extTables])
   const activeFilterCount = useMemo(() => countActiveFilters(filter, extTables), [filter, extTables])
@@ -929,6 +964,7 @@ export function Screener() {
     if (!asOf || (run.isPending && run.variables.id === s.id && run.variables.date === asOf)) return
     // 缓存命中时不会发起新计算，须主动清除上个卡片的错误和订阅。
     run.reset()
+    extRunRefetchRef.current = ''
     setActiveStrategy(s.id)
     setShowAll(false)
     if (result?.strategy !== s.id || result.as_of !== asOf) setResult(null)
@@ -1518,6 +1554,7 @@ export function Screener() {
                   extSchemaLoading={extSchema.isLoading}
                   extSchemaError={extSchema.isError}
                   extDataLoading={extFilterPending}
+                  topicGroups={topicGroups}
                 />
               )}
 
@@ -1631,6 +1668,15 @@ export function Screener() {
       <DefaultStrategyParamsDialog
         show={showDefaultParams}
         onClose={() => setShowDefaultParams(false)}
+        onApplied={(ids) => {
+          // 基础参数改了 → 后端已摘掉这些策略的旧缓存, 这里立刻重跑,
+          // 否则页面仍显示改动前的命中数 (看起来像"没应用成功")。
+          qc.invalidateQueries({ queryKey: QK.screenerCachedPrefix })
+          const dailyIds = ids.filter(id => !(strategyMap.get(id)?.timeframes?.includes('1m') ?? false))
+          if (assetType === 'stock' && asOf && dailyIds.length > 0) {
+            requestRunAll({ date: asOf, strategyIds: dailyIds, ensure: true })
+          }
+        }}
       />
 
       <StrategySettingsDialog

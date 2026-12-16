@@ -12,10 +12,12 @@ import type { StrategyPool } from '@/lib/useStrategyPool'
 
 const mockStrategyList = vi.fn()
 const mockStrategyPublish = vi.fn(async (id: string) => ({ ok: true, strategy_id: id }))
+const mockStrategyDelete = vi.fn(async (id: string) => ({ ok: true, strategy_id: id }))
 vi.mock('@/lib/api', () => ({
   api: {
     strategyList: (...args: unknown[]) => mockStrategyList(...args),
     strategyPublish: (id: string) => mockStrategyPublish(id),
+    strategyDelete: (id: string) => mockStrategyDelete(id),
   },
 }))
 
@@ -105,7 +107,7 @@ function Harness({ ids: initialIds, meta: initialMeta, groups: initialGroups }: 
       setGroups(prev => prev.filter(g => g.id !== id))
       setMeta(prev => Object.fromEntries(Object.entries(prev).map(([key, m]) => [key, m.group === id ? { ...m, group: null } : m])))
     },
-    prune: vi.fn(), handleStrategyDeleted: vi.fn(),
+    prune: vi.fn(), handleStrategyDeleted: (id: string) => { calls.push(`deleted:${id}`) },
     isInPool: (id: string) => ids.includes(id),
   }
   return <StrategyPoolDialog pool={pool} onAdded={onAdded} onClose={onClose} />
@@ -151,6 +153,7 @@ beforeEach(() => {
   mockStrategyList.mockReset()
   mockStrategyList.mockResolvedValue({ strategies: [aiDraft, builtinResearch, builtinPublic, compositePublic] })
   mockStrategyPublish.mockClear()
+  mockStrategyDelete.mockClear()
   localStorage.clear()
 })
 afterEach(() => {
@@ -287,6 +290,24 @@ it('archives from the library row, hides it from the library, and restores from 
   expect(choice('趋势跟随').checked).toBe(false)
   expect([...selected().querySelectorAll('[data-strategy-id]')].map(el => el.getAttribute('data-strategy-id')))
     .toEqual(['composite_mix_v1'])
+})
+
+it('彻底删除 an archived strategy deletes the source file after inline confirmation', async () => {
+  await render({ meta: { trend_follow: mkMeta({ archived: true, archived_at: '2026-11-08T10:00:00' }) } })
+  clickTab('档案库')
+  expect(archive().textContent).toContain('趋势跟随')
+
+  const del = archive().querySelector<HTMLButtonElement>('[aria-label="彻底删除策略：趋势跟随"]')!
+  expect(del).toBeTruthy()
+  act(() => { del.click() })
+  // 行内二次确认
+  const confirm = archive().querySelector<HTMLButtonElement>('[aria-label="确认彻底删除：趋势跟随"]')!
+  expect(confirm).toBeTruthy()
+  expect(mockStrategyDelete).not.toHaveBeenCalled()
+
+  await act(async () => { confirm.click() })
+  expect(mockStrategyDelete).toHaveBeenCalledWith('trend_follow')
+  expect(calls).toContain('deleted:trend_follow')
 })
 
 it('assigns a group from the row select and filters the library via group chips', async () => {

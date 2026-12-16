@@ -21,6 +21,9 @@ interface ChildItem {
   weight: number
 }
 
+// 与后端 app.strategy.engine.MAX_COMPOSITE_CHILDREN 保持一致 (叠加策略子策略硬上限)
+const MAX_CHILDREN = 12
+
 const SRC_MAP: Record<string, string> = { custom: '自定义', ai: 'AI' }
 const BADGE_CLS: Record<string, string> = {
   ai: 'bg-purple-500/10 text-purple-400 border-purple-500/20',
@@ -101,7 +104,9 @@ export function CompositeStrategyDialog({ open, onClose, onSavedId, editStrategy
     })
   }, [available, children, search])
 
+  const atChildLimit = children.length >= MAX_CHILDREN
   const addChild = (s: ScreenerStrategy) => {
+    if (atChildLimit) return
     // 首个子策略独占 100%, 后续默认 10% (与因子编辑口径一致); 保存时自动按比例归一
     setChildren(prev => [...prev, { strategy_id: s.id, weight: prev.length === 0 ? 100 : 10 }])
   }
@@ -137,6 +142,10 @@ export function CompositeStrategyDialog({ open, onClose, onSavedId, editStrategy
     }
     if (children.length === 0) {
       setError('请至少选择一个子策略')
+      return
+    }
+    if (children.length > MAX_CHILDREN) {
+      setError(`子策略最多 ${MAX_CHILDREN} 个，请移除 ${children.length - MAX_CHILDREN} 个后再保存`)
       return
     }
     setSaving(true)
@@ -261,7 +270,10 @@ export function CompositeStrategyDialog({ open, onClose, onSavedId, editStrategy
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
                   <label className="text-xs font-medium text-foreground">
-                    子策略（{children.length}）
+                    子策略（{children.length}/{MAX_CHILDREN}）
+                    {atChildLimit && (
+                      <span className="ml-1 text-[10px] font-normal text-amber-400">已达上限</span>
+                    )}
                   </label>
                   <span className="text-[10px] text-muted flex items-center gap-1.5">
                     权重
@@ -342,7 +354,9 @@ export function CompositeStrategyDialog({ open, onClose, onSavedId, editStrategy
                     <button
                       key={s.id}
                       onClick={() => addChild(s)}
-                      className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs text-foreground hover:bg-accent/10"
+                      disabled={atChildLimit}
+                      title={atChildLimit ? `子策略最多 ${MAX_CHILDREN} 个` : undefined}
+                      className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs text-foreground hover:bg-accent/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
                     >
                       <Plus className="h-3 w-3 shrink-0 text-teal-400" />
                       <span className="flex-1 truncate">{s.name}</span>

@@ -99,6 +99,40 @@ def clear_cache(data_dir: Path) -> None:
         path.with_name(path.name + ".tmp").unlink(missing_ok=True)
 
 
+def drop_strategies(data_dir: Path, strategy_ids) -> None:
+    """从缓存中摘掉指定策略的结果 (不动其它策略)。
+
+    用于策略配置 (基础过滤/参数/评分) 变更: 缓存里那份结果是按旧配置算的,
+    继续展示会让人误以为"改了没生效"。摘掉后该策略在页面上显示为待计算,
+    重跑写回新结果即可; 相比 clear_cache 不会让整页 20+ 策略全部重算。
+    """
+    ids = {str(s) for s in (strategy_ids or ()) if s}
+    if not ids:
+        return
+    path = _cache_path(data_dir)
+    with _file_lock:
+        cached = _read_cache_unlocked(data_dir)
+        if not cached:
+            return
+        results = cached.get("results") or {}
+        ever_rows = cached.get("today_ever_rows") or {}
+        ever_matched = cached.get("today_ever_matched") or {}
+        if not (ids & set(results)) and not (ids & set(ever_rows)):
+            return
+        payload = dict(cached)
+        # 拷贝后再删: read_cache 返回的是进程内共享镜像, 不能就地改。
+        payload["results"] = {k: v for k, v in results.items() if k not in ids}
+        payload["today_ever_rows"] = {k: v for k, v in ever_rows.items() if k not in ids}
+        payload["today_ever_matched"] = {k: v for k, v in ever_matched.items() if k not in ids}
+        payload["updated_at"] = int(time.time() * 1000)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, default=_json_default), encoding="utf-8")
+        os.replace(tmp, path)
+        st = path.stat()
+        _memory_cache[str(path)] = (st.st_mtime_ns, st.st_size, payload)
+        logger.info("策略缓存已摘除 %d 个策略的旧结果: %s", len(ids), sorted(ids))
+
+
 def _read_cache_unlocked(data_dir: Path) -> dict | None:
     """实际读取逻辑 (不持锁)。供 read_cache 与 write_cache 复用, 避免重入死锁。
 

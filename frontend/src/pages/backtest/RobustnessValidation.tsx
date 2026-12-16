@@ -1,19 +1,21 @@
 import { useState } from 'react'
-import { ShieldCheck, SlidersHorizontal, Waypoints } from 'lucide-react'
+import { Bot, ShieldCheck, SlidersHorizontal, Waypoints } from 'lucide-react'
 import { StrategyOptimizer } from './StrategyOptimizer'
 import { StrategyWalkForward } from './StrategyWalkForward'
 import { StrategyGuardian } from './StrategyGuardian'
+import { AiParamOptimizer } from './AiParamOptimizer'
 
-type Mode = 'sensitivity' | 'walkforward' | 'guardian'
+type Mode = 'sensitivity' | 'ai-param' | 'walkforward' | 'guardian'
 
 export function RobustnessValidation() {
   const [mode, setMode] = useState<Mode>('sensitivity')
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="flex shrink-0 items-center border-b border-border/70 px-1 pb-2">
-        <div className="inline-flex rounded-btn border border-border bg-surface/80 p-0.5">
+      <div className="flex shrink-0 items-center overflow-x-auto border-b border-border/70 px-1 pb-2">
+        <div className="inline-flex min-w-max rounded-btn border border-border bg-surface/80 p-0.5">
           {([
             ['sensitivity', '稳健优化', SlidersHorizontal],
+            ['ai-param', 'AI 参数迭代', Bot],
             ['walkforward', '滚动样本外检验', Waypoints],
             ['guardian', '策略守护', ShieldCheck],
           ] as const).map(([value, label, Icon]) => (
@@ -34,6 +36,7 @@ export function RobustnessValidation() {
       </div>
       <div className="min-h-0 flex-1">
         {mode === 'sensitivity' && <StrategyOptimizer />}
+        {mode === 'ai-param' && <AiParamOptimizer />}
         {mode === 'walkforward' && <StrategyWalkForward />}
         {mode === 'guardian' && <StrategyGuardian />}
       </div>

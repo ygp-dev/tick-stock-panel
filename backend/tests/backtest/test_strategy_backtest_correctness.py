@@ -727,8 +727,10 @@ def test_overlay_and_score_order_select_same_stock_as_scanner(descending, winner
     today = panel.filter(pl.col("date") == start)
     screen = scanner.run("test", StrategyDataContext("stock", "1d", start, current=today, history=today),
                          overrides=overrides)
-    assert screen.rows[0]["symbol"] == winner
-    assert screen.scores == pytest.approx({"A": 60., "B": 40.})
+    # 评分已下线: 选股侧不再按 score 排序、不产出 scores, 但 overlay 过滤仍然生效(C 被排除)。
+    assert {row["symbol"] for row in screen.rows} == {"A", "B"}
+    assert all("score" not in row for row in screen.rows)
+    assert screen.scores == {}
 
     class MatrixEngine(_EngineStub):
         def simulate_market_matrix(self, matrix, config, *args, **kwargs):

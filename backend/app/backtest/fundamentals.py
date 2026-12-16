@@ -30,11 +30,28 @@ logger = logging.getLogger(__name__)
 
 # 财务因子名 -> (metrics 表列名, 是否需要除以收盘价)
 # pb_latest 使用当日原始收盘价除以已公告的每股净资产。
+# 平台扩展财务因子 (2026-12-08): 列由东财 F10 补充回填提供; 旧库缺列时
+# load_fundamental_snapshot 会补 null 列, 因子按"无数据"处理而非报错。
+_EXTRA_FUNDAMENTAL_FACTORS: dict[str, dict[str, Any]] = {
+    "deducted_net_income_yoy_latest": {"column": "deducted_net_income_yoy", "price_ratio": False},
+    "deducted_net_margin_latest": {"column": "deducted_net_margin", "price_ratio": False},
+    "ocf_to_revenue_latest": {"column": "operating_cash_to_revenue", "price_ratio": False},
+    "ocf_to_net_income_latest": {"column": "ocf_to_net_income", "price_ratio": False},
+    # 绝对值口径: 策略要求「扣非净利润为正」「经营现金流净额为正」,
+    # 直接取绝对额判定, 不再用比率代理 (比率列为空而绝对值为正的标的会被误剔)。
+    "deducted_net_income_latest": {"column": "deducted_net_income", "price_ratio": False},
+    "operating_cash_flow_latest": {"column": "net_operating_cash_flow", "price_ratio": False},
+}
+
 if HAS_SHARED_RESEARCH:
+    import tivelo_backtest.research.fundamentals as _shared_fundamentals
     from tivelo_backtest.research.fundamentals import (
-        FUNDAMENTAL_FACTOR_NAMES,
-        FUNDAMENTAL_FACTORS,
+        FUNDAMENTAL_FACTORS as _BASE_FUNDAMENTAL_FACTORS,
     )
+
+    FUNDAMENTAL_FACTORS: dict[str, dict[str, Any]] = {
+        **_BASE_FUNDAMENTAL_FACTORS, **_EXTRA_FUNDAMENTAL_FACTORS,
+    }
 else:
     FUNDAMENTAL_FACTORS: dict[str, dict[str, Any]] = {
         "pb_latest": {"column": "bps", "price_ratio": True},
@@ -44,9 +61,18 @@ else:
         "revenue_yoy_latest": {"column": "revenue_yoy", "price_ratio": False},
         "net_income_yoy_latest": {"column": "net_income_yoy", "price_ratio": False},
         "debt_ratio_latest": {"column": "debt_to_asset_ratio", "price_ratio": False},
+        **_EXTRA_FUNDAMENTAL_FACTORS,
     }
 
-    FUNDAMENTAL_FACTOR_NAMES = frozenset(FUNDAMENTAL_FACTORS)
+# 两条分支共用的唯一权威集合, 含平台扩展财务因子。
+FUNDAMENTAL_FACTOR_NAMES = frozenset(FUNDAMENTAL_FACTORS)
+
+if HAS_SHARED_RESEARCH:
+    # 共享包的 attach_fundamental_factors / build_fundamental_matrices 内部读的是
+    # 其模块级常量 (只含 7 个基础因子)。覆盖后扩展因子走同一套实现, 无需复制代码,
+    # 否则平台「扣非净利润为正 / 经营现金流净额为正」等闸门会因列缺失而失效。
+    _shared_fundamentals.FUNDAMENTAL_FACTORS = FUNDAMENTAL_FACTORS
+    _shared_fundamentals.FUNDAMENTAL_FACTOR_NAMES = FUNDAMENTAL_FACTOR_NAMES
 
 
 def load_fundamental_snapshot(data_dir: Path | None) -> pl.DataFrame | None:
@@ -67,11 +93,17 @@ def load_fundamental_snapshot(data_dir: Path | None) -> pl.DataFrame | None:
     needed = {"symbol", "announce_date"} | {
         spec["column"] for spec in FUNDAMENTAL_FACTORS.values()
     }
-    if not needed.issubset(frame.columns):
-        logger.warning("财务指标快照缺少列: %s", sorted(needed - set(frame.columns)))
+    if not {"symbol", "announce_date"}.issubset(frame.columns):
+        logger.warning("财务指标快照缺少 symbol/announce_date, 视为无财务数据")
         return None
+    # 缺列不整体放弃: 新因子列在未做东财补全的旧库里不存在, 补 null 参与计算,
+    # 该因子产出全 null 由下游按"无数据"剔除, 而不是把整张财务表判为不可用。
+    present = sorted(needed & set(frame.columns))
+    absent = sorted(needed - set(frame.columns))
+    if absent:
+        logger.info("财务指标快照缺少列, 按 null 参与计算: %s", absent)
     snapshot = (
-        frame.select(sorted(needed))
+        frame.select(present)
         .filter(
             pl.col("symbol").is_not_null()
             & pl.col("announce_date").is_not_null()
@@ -81,6 +113,10 @@ def load_fundamental_snapshot(data_dir: Path | None) -> pl.DataFrame | None:
         )
         .sort(["symbol", "_announce"])
     )
+    if absent:
+        snapshot = snapshot.with_columns(
+            [pl.lit(None, dtype=pl.Float64).alias(column) for column in absent]
+        )
     if snapshot.is_empty():
         return None
     return snapshot

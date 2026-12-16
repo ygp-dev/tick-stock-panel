@@ -74,11 +74,13 @@ function SelectedRow({ id, label, strategy, addedAt, groupName, index, count, di
   </Reorder.Item>
 }
 
-/** 档案库行: 恢复回库 (不回池) / 移出记录 */
-function ArchivedRow({ strategy, addedAt, archivedAt, groupName, onRestore, onDiscard }: {
+/** 档案库行: 恢复回库 (不回池) / 移出记录 / 彻底删除 (删源文件, 不可恢复) */
+function ArchivedRow({ strategy, addedAt, archivedAt, groupName, onRestore, onDiscard, onDelete, deleting }: {
   strategy: StrategyDetail; addedAt: string; archivedAt: string; groupName?: string
   onRestore: (id: string) => void; onDiscard: (id: string) => void
+  onDelete: (id: string) => void; deleting?: boolean
 }) {
+  const [confirmDelete, setConfirmDelete] = useState(false)
   return <div className="flex items-center gap-3 rounded-btn px-3 py-2.5 hover:bg-elevated/60">
     <Archive className="h-3.5 w-3.5 shrink-0 text-muted/70" />
     <div className="min-w-0 flex-1">
@@ -100,6 +102,19 @@ function ArchivedRow({ strategy, addedAt, archivedAt, groupName, onRestore, onDi
         className="inline-flex h-7 w-7 items-center justify-center rounded text-muted hover:bg-danger/10 hover:text-danger">
         <X className="h-3.5 w-3.5" />
       </button>
+      {confirmDelete ? (
+        <button type="button" disabled={deleting} onClick={() => { onDelete(strategy.id); setConfirmDelete(false) }}
+          aria-label={`确认彻底删除：${strategy.name}`} title="永久删除策略源文件，不可恢复"
+          className="inline-flex h-7 items-center rounded border border-danger/40 bg-danger/10 px-2 text-[10px] text-danger disabled:opacity-40">
+          {deleting ? '删除中' : '确认删除'}
+        </button>
+      ) : (
+        <button type="button" aria-label={`彻底删除策略：${strategy.name}`} onClick={() => setConfirmDelete(true)}
+          title="彻底删除策略 (删除源文件及配置，不可恢复；被叠加策略引用时无法删除)"
+          className="inline-flex h-7 w-7 items-center justify-center rounded text-muted hover:bg-danger/10 hover:text-danger">
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      )}
     </div>
   </div>
 }
@@ -198,6 +213,7 @@ export function StrategyPoolDialog({ pool, onAdded, onClose }: Props) {
   const [message, setMessage] = useState('')
   const [publishError, setPublishError] = useState('')
   const [publishingId, setPublishingId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<SourceTab>('all')
   const [groupFilter, setGroupFilter] = useState<string>('all')
   const [sort, setSort] = useState<LibrarySort>(loadLibrarySort)
@@ -316,6 +332,21 @@ export function StrategyPoolDialog({ pool, onAdded, onClose }: Props) {
       if (await loadStrategies()) setMessage(`已发布「${strategy.name}」，可勾选加入策略池。`)
     } catch (error) { setPublishError(error instanceof Error ? error.message : '发布失败，请重试') }
     finally { setPublishingId(null) }
+  }
+
+  // 彻底删除: 调真正的删除接口 (删源文件及配置), 再做池/档案记录的级联清理。
+  // 失败由 request() 弹 toast; 被叠加策略引用时后端返回 409 并给出提示。
+  const handleDelete = async (id: string) => {
+    if (deletingId) return
+    setDeletingId(id)
+    try {
+      await api.strategyDelete(id)
+      pool.handleStrategyDeleted(id)
+      await loadStrategies()
+      toast('策略已彻底删除', 'success')
+    } catch (error) {
+      toast(`删除失败：${error instanceof Error ? error.message : '请重试'}`, 'error')
+    } finally { setDeletingId(null) }
   }
 
   const labelOf = (id: string) => stratMap.get(id)?.name ?? id
@@ -452,6 +483,8 @@ export function StrategyPoolDialog({ pool, onAdded, onClose }: Props) {
                     groupName={meta?.group ? groupNames.get(meta.group) : undefined}
                     onRestore={pool.unarchiveStrategy}
                     onDiscard={pool.discardRecord}
+                    onDelete={(sid) => void handleDelete(sid)}
+                    deleting={deletingId === id}
                   />
                 })}
               </div>}

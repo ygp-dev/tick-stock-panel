@@ -48,6 +48,12 @@ const FIELD_DEFS: Record<TabKey, FieldDef[]> = {
     { label: '营业收入同比增长', fmt: 'pct', key: 'revenue_yoy' } as any,
     { label: '净利润同比增长', fmt: 'pct', key: 'net_income_yoy' } as any,
     { label: '经营现金/营收', fmt: 'pct', key: 'operating_cash_to_revenue' } as any,
+    // 东财 F10 补充口径: 扣非剔除非经常性损益, 比归母净利更能反映主业盈利
+    { label: '扣非净利润', fmt: 'amount', key: 'deducted_net_income' } as any,
+    { label: '扣非净利润同比', fmt: 'pct', key: 'deducted_net_income_yoy' } as any,
+    { label: '扣非净利率', fmt: 'pct', key: 'deducted_net_margin' } as any,
+    { label: '经营活动现金流净额', fmt: 'amount', key: 'net_operating_cash_flow' } as any,
+    { label: '现金流/净利润', fmt: 'num', key: 'ocf_to_net_income' } as any,
     { label: '存货周转率', fmt: 'num', key: 'inventory_turnover' } as any,
   ],
   income: [
@@ -64,7 +70,8 @@ const FIELD_DEFS: Record<TabKey, FieldDef[]> = {
     { label: '所得税', fmt: 'amount', key: 'income_tax' } as any,
     { label: '净利润', fmt: 'amount', key: 'net_income' } as any,
     { label: '归母净利润', fmt: 'amount', key: 'net_income_attributable' } as any,
-    { label: '扣非净利润', fmt: 'amount', key: 'net_income_deducted' } as any,
+    // 东财写入 deducted_net_income; 旧数据源字段名为 net_income_deducted, 两个都认
+    { label: '扣非净利润', fmt: 'amount', key: 'deducted_net_income', fallback: 'net_income_deducted' } as any,
     { label: '基本每股收益', fmt: 'perShare', key: 'basic_eps' } as any,
     { label: '稀释每股收益', fmt: 'perShare', key: 'diluted_eps' } as any,
   ],
@@ -255,7 +262,9 @@ export function StockFinancialDetail({ symbol, name }: Props) {
                 )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-0">
                   {fieldDefs.map((def: any) => {
-                    const val = row[def.key]
+                    // fallback: 同一指标在不同数据源里的历史字段名 (如扣非净利润
+                    // 旧源写 net_income_deducted, 东财写 deducted_net_income)
+                    const val = row[def.key] ?? (def.fallback ? row[def.fallback] : undefined)
                     return (
                       <div
                         key={def.key}

@@ -291,7 +291,8 @@ async def test_stream_repairs_wrong_backend_and_preserves_old_minute_edits(monke
     assert events[-1]["valid"] and '"minute_filter"' in events[-1]["code"]
 
 
-def test_minute_custom_output_scoring_runs_with_real_engine(context):
+def test_minute_custom_output_scoring_is_ignored(context):
+    """评分已下线: 分钟策略即使声明 scoring, 也不再产出 score、不按评分重排。"""
     code = MINUTE_CODE.replace('"scoring": {}', '"scoring": {"minute_strength": 1.0}').replace(
         'last_datetime=pl.col("datetime").max()',
         'last_datetime=pl.col("datetime").max(), minute_strength=pl.col("close").last()',
@@ -304,8 +305,9 @@ def test_minute_custom_output_scoring_runs_with_real_engine(context):
         asset_type="stock", timeframe="1m", as_of=date(2026, 10, 21), history=frame,
     ))
     assert result.total == 2
-    assert [row["symbol"] for row in result.rows] == ["600002.SH", "600001.SH"]
-    assert result.rows[0]["score"] > result.rows[1]["score"]
+    # 不再按评分重排: 保留策略输出顺序, 且结果里没有 score 列。
+    assert all("score" not in row for row in result.rows)
+    assert result.scores == {}
 
 
 def test_api_and_ai_share_minute_backtest_coverage_error(context):

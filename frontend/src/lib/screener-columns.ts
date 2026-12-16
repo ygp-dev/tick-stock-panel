@@ -2,7 +2,8 @@
  * 策略结果列表自定义列配置。
  *
  * 内置列与分组与自选页 (watchlist-columns) 保持一致，额外保留策略特有的
- * 「策略」「权重」两列。通用列模型/合并/扩展列参数来自 list-columns。
+ * 「策略」列。评分/五维已下线，策略选股只看信号与硬过滤。通用列模型/合并/
+ * 扩展列参数来自 list-columns。
  */
 import { storage } from '@/lib/storage'
 import {
@@ -26,7 +27,11 @@ export const SCREENER_BUILTIN_COLUMNS: ColumnConfig[] = [
   { id: 'builtin:symbol', source: { type: 'builtin', key: 'symbol' }, label: '标的', visible: true, pinned: true, align: 'left' },
   // 策略特有列
   { id: 'builtin:strategies', source: { type: 'builtin', key: 'strategies' }, label: '策略', visible: true, align: 'left' },
-  { id: 'builtin:score', source: { type: 'builtin', key: 'score' }, label: '权重', visible: true, align: 'right' },
+  // 策略因子列: 直接读策略结果行里的中间因子 (_ma25_bias / _dy_age ...)
+  // 默认只开前三列, 财务增速收在「策略因子」列组里按需打开
+  { id: 'builtin:ma25_gap', source: { type: 'builtin', key: 'ma25_gap' }, label: '距MA25', visible: true, align: 'right' },
+  { id: 'builtin:signal_age', source: { type: 'builtin', key: 'signal_age' }, label: '信号日', visible: true, align: 'left' },
+  { id: 'builtin:fin_yoy', source: { type: 'builtin', key: 'fin_yoy' }, label: '三项增速', visible: false, align: 'right' },
   // 价格
   { id: 'builtin:price', source: { type: 'builtin', key: 'price' }, label: '现价', visible: true, align: 'right' },
   { id: 'builtin:pct', source: { type: 'builtin', key: 'pct' }, label: '涨跌幅', visible: true, align: 'right' },
@@ -48,7 +53,7 @@ export const SCREENER_BUILTIN_COLUMNS: ColumnConfig[] = [
   { id: 'builtin:low_60d', source: { type: 'builtin', key: 'low_60d' }, label: '60日低', visible: false, align: 'right' },
   // 技术指标
   { id: 'builtin:rsi6', source: { type: 'builtin', key: 'rsi6' }, label: 'RSI6', visible: false, align: 'right' },
-  { id: 'builtin:rsi14', source: { type: 'builtin', key: 'rsi14' }, label: 'RSI14', visible: true, align: 'right' },
+  { id: 'builtin:rsi14', source: { type: 'builtin', key: 'rsi14' }, label: 'RSI14', visible: false, align: 'right' },
   { id: 'builtin:rsi24', source: { type: 'builtin', key: 'rsi24' }, label: 'RSI24', visible: false, align: 'right' },
   { id: 'builtin:macd_dif', source: { type: 'builtin', key: 'macd_dif' }, label: 'MACD-DIF', visible: false, align: 'right' },
   { id: 'builtin:macd_dea', source: { type: 'builtin', key: 'macd_dea' }, label: 'MACD-DEA', visible: false, align: 'right' },
@@ -66,7 +71,7 @@ export const SCREENER_BUILTIN_COLUMNS: ColumnConfig[] = [
   { id: 'builtin:momentum_10d', source: { type: 'builtin', key: 'momentum_10d' }, label: '10D 动量', visible: false, align: 'right' },
   { id: 'builtin:momentum_20d', source: { type: 'builtin', key: 'momentum_20d' }, label: '20D 动量', visible: false, align: 'right' },
   { id: 'builtin:momentum_30d', source: { type: 'builtin', key: 'momentum_30d' }, label: '30D 动量', visible: false, align: 'right' },
-  { id: 'builtin:momentum_60d', source: { type: 'builtin', key: 'momentum_60d' }, label: '60D 动量', visible: true, align: 'right' },
+  { id: 'builtin:momentum_60d', source: { type: 'builtin', key: 'momentum_60d' }, label: '60D 动量', visible: false, align: 'right' },
   // 异动偏离 (交易所异动规则口径, 运行时列; 默认隐藏, 在列组「异动」中开启)
   { id: 'builtin:deviate_3d', source: { type: 'builtin', key: 'deviate_3d' }, label: '3D 偏离', visible: false, align: 'right' },
   { id: 'builtin:deviate_10d', source: { type: 'builtin', key: 'deviate_10d' }, label: '10D 偏离', visible: false, align: 'right' },
@@ -92,7 +97,8 @@ export const SCREENER_BUILTIN_COLUMNS: ColumnConfig[] = [
 ]
 
 export const SCREENER_COLUMN_GROUPS: ColumnGroup[] = [
-  { id: 'core', label: '核心', icon: '🎯', keys: ['strategies', 'score', 'signals'] },
+  { id: 'core', label: '核心', icon: '🎯', keys: ['strategies', 'signals'] },
+  { id: 'strategy', label: '策略因子', icon: '🧮', keys: ['ma25_gap', 'signal_age', 'fin_yoy'] },
   { id: 'price', label: '价格', icon: '💰', keys: ['price', 'pct', 'change_amount', 'amplitude'] },
   { id: 'volume', label: '成交', icon: '📊', keys: ['turnover', 'amount', 'float_val', 'vol_ratio', 'annual_vol'] },
   { id: 'ma', label: '均线', icon: '📈', keys: ['ma5', 'ma10', 'ma20', 'ma60'] },

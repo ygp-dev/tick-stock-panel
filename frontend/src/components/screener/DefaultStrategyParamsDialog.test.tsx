@@ -166,8 +166,35 @@ it('apply requires confirm, then patches every strategy with current values', as
   const ids = mockPatchConfig.mock.calls.map(c => c[0])
   expect(ids).toEqual(['strategy_a', 'strategy_b'])
   for (const call of mockPatchConfig.mock.calls) {
-    expect(call[1]).toEqual({ basic_filter: { ...BUILTIN_DEFAULT_BASIC_FILTER, price_min: 3 } })
+    const { bias_angle_max, ...basicOnly } = { ...BUILTIN_DEFAULT_BASIC_FILTER, price_min: 3 }
+    expect(call[1]).toEqual({
+      // 乖离角属策略层, 从基础过滤中剥离, 只写 params
+      basic_filter: basicOnly,
+      params: { bias_angle_max },
+    })
   }
   // 应用即所见: 同时存为默认配置
   expect(storage.defaultStrategyBasicFilter.get(null)?.price_min).toBe(3)
+})
+
+it('single-field 应用 for 乖离角 only patches strategy params, not basic_filter', async () => {
+  await render({ show: true })
+  const input = [...container.querySelectorAll('input[type="number"]')]
+    .find(el => (el.getAttribute('title') ?? '').includes('乖离角 = ATAN')) as HTMLInputElement
+  expect(input).toBeTruthy()
+  const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  act(() => {
+    nativeSetter.call(input, '7')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const apply = container.querySelector<HTMLButtonElement>('button[title="把「乖离角」当前值应用到全部股票策略"]')!
+  await act(async () => { apply.click() })
+  await act(async () => {})
+
+  expect(mockPatchConfig).toHaveBeenCalledTimes(2)
+  for (const call of mockPatchConfig.mock.calls) {
+    expect(call[1]).toEqual({
+      params: { bias_angle_max: 7 },
+    })
+  }
 })

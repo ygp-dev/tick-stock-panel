@@ -37,6 +37,19 @@ export interface DefaultStrategyBasicFilter {
   amount_max: number | null
   turnover_min: number | null
   turnover_max: number | null
+  /** @deprecated 「MA25 角度」已下线 (改由「乖离角」表达); 恒为 null */
+  ma25_slope_min: number | null
+  /**
+   * 乖离角上限(°): ATAN((股价−MA)/MA)×180/π 须落在 [0, 该值]。
+   * 这是策略层参数 (params.bias_angle_max), MA 随策略自身周期 (MA25/MA120);
+   * 此处仅作为「默认基础参数」弹窗里的批量应用入口存储, 不写入 basic_filter。
+   * 1° ≈ 乖离率 1.75%; null = 不限
+   */
+  bias_angle_max: number | null
+  /** @deprecated 旧的「MA25 价差(元)」口径, 已下线; 恒为 null */
+  ma25_gap_max: number | null
+  /** @deprecated 旧的价差角度口径, 已下线; 读取时剥除, 不再写入 */
+  price_angle_diff_max?: number | null
   exclude_st: boolean
   boards: string[]
 }
@@ -115,6 +128,8 @@ export const storage = {
 
   /** 策略结果列表视图层条件过滤 (板块/排除ST/自定义扩展与指标条件, 跨策略持久化) */
   screenerConditionFilter: kv<unknown>('screener_condition_filter'),
+  /** 题材默认全选是否已播种过 (false/缺失=首访自动全选; true=尊重用户后续勾选/清空) */
+  screenerTopicsSeeded: kv<boolean>('screener_topics_seeded'),
 
   /** 自选列表板块筛选 */
   watchlistBoardFilter: kv<string[]>('watchlist_boardFilter'),

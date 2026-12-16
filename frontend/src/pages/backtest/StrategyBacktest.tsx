@@ -1200,6 +1200,12 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
       setStrategyParams({})
       setOverrides({})
       setResult(null)
+      // 同步把失效策略从持久化里摘掉(保留其余回测参数)。否则下次刷新又会从
+      // localStorage 恢复这个已不存在的 id, 重新发起 strategyGet 并再报一次 404。
+      const persisted = storage.strategyBacktestLast.get(null)
+      if (persisted?.selectedStrategy === selectedStrategy) {
+        storage.strategyBacktestLast.set({ ...persisted, selectedStrategy: null })
+      }
     }
   }, [strategies.isLoading, strategyList, selectedStrategy, snapshotInput])
 

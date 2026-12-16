@@ -68,6 +68,9 @@ def financial_status(request: Request):
         # 服务端是否正在同步(手动触发)——前端据此显示"同步中"并防重复点击,
         # 且刷新页面后仍能正确反映服务端状态。
         "syncing": bool(fs and fs.is_syncing),
+        # 上次同步失败的原因(上游配额耗尽/鉴权失效等)。前端据此提示
+        # "本轮没拉到数据", 避免用户把"同步完成"误读为"数据已更新"。
+        "last_error": fs.last_error if fs else None,
     }
 
 
@@ -164,6 +167,54 @@ def sync_table(request: Request, table: str):
     result = fs.trigger(target)
 
     return {"status": "ok", "synced": result}
+
+
+@router.post("/supplement/backfill")
+def supplement_backfill(
+    request: Request,
+    latest_only: bool = False,
+    scope: str = "all",
+    tables: str = "metrics",
+    workers: int | None = None,
+):
+    """用东财 F10 补全财务表历史 (与当前选中的财务源无关)。
+
+    tables: 逗号分隔, 可选 metrics / income / balance_sheet / cash_flow / shares,
+            默认 metrics (向后兼容)。五表全量约半小时。
+    latest_only=false (默认): 每标的回填最近 50 期 (≈12.5 年);
+    latest_only=true: 只补最新一期, 用于日常刷新;
+    scope=missing 只补本地还没有记录的标的 (多表时要求所有目标表都缺)。
+
+    补齐的字段: 扣非净利润(绝对值/同比)、经营活动现金流净额、资产负债率,
+    以及营收/净利同比等 canonical 指标; 指定 income/balance_sheet/cash_flow
+    时同时回填三表科目明细。
+    """
+    capset = request.app.state.capabilities
+    _require_financial(capset)
+    if scope not in ("all", "missing"):
+        raise HTTPException(400, "scope 只能是 all 或 missing")
+    data_dir = request.app.state.repo.store.data_dir
+    from app.services import financial_supplement
+
+    table_list = [part.strip() for part in tables.split(",") if part.strip()]
+    unknown = [t for t in table_list if t not in financial_supplement.SUPPORTED_TABLES]
+    if unknown:
+        raise HTTPException(
+            400,
+            f"不支持的表 {unknown}, 可选: {list(financial_supplement.SUPPORTED_TABLES)}",
+        )
+    snapshot = financial_supplement.start_backfill(
+        data_dir, tables=table_list, latest_only=latest_only, scope=scope, workers=workers
+    )
+    return {"status": "ok", "job": snapshot}
+
+
+@router.get("/supplement/status")
+def supplement_status():
+    """东财补全任务状态 (前端轮询)。无需 FINANCIAL 门控, 与 /status 一致。"""
+    from app.services import financial_supplement
+
+    return financial_supplement.status()
 
 
 class AnalyzeRequest(BaseModel):

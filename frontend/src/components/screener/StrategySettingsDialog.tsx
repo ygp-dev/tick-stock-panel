@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef, memo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useQuery } from '@tanstack/react-query'
-import { X, Settings2, RotateCcw, Save, Filter, Star, TrendingUp, Sparkles, Layers, ListMinus, Plus, Trash2, SlidersHorizontal } from 'lucide-react'
+import { X, Settings2, RotateCcw, Save, Filter, TrendingUp, Sparkles, Layers, ListMinus, Plus, Trash2, SlidersHorizontal } from 'lucide-react'
 import { api, type StrategyDetail, type StrategyParamDef, type CompositeChildInfo, type ScoringDirection, type CustomSignalCondition } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { selectableStrategies, strategyOptionLabel } from '@/lib/strategyLibrary'
@@ -14,7 +14,6 @@ import { SignalPicker } from './SignalPicker'
 import { SignalTriggerActions } from '@/components/signals/SignalTriggerActions'
 import { ConditionEditor } from '@/components/signals/ConditionEditor'
 import { Modal } from '@/components/Modal'
-import { ScoringEditor } from '@/components/ScoringEditor'
 import { StrategyExportButton } from './StrategyExportButton'
 
 // 内置列名 → 中文标签
@@ -574,7 +573,6 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onRemoveF
       ? [{ id: 'children' as const, label: '子策略与权重', icon: Layers, accent: 'text-teal-400' }]
       : [
           { id: 'screen' as const, label: '策略条件', icon: Filter, accent: 'text-sky-400' },
-          { id: 'scoring' as const, label: '策略权重', icon: Star, accent: 'text-amber-400' },
           { id: 'trading' as const, label: '风控触发', icon: TrendingUp, accent: 'text-emerald-400' },
         ]
   }, [detail, isComposite])
@@ -586,8 +584,6 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onRemoveF
     trading: (entrySignals.length || exitSignals.length) ? `${entrySignals.length}/${exitSignals.length}` : null,
     children: compositeChildren.length > 0 ? compositeChildren.length : null,
   }
-
-  const scoreCount = Object.keys(scoring).length
 
   if (!strategyId) return null
 
@@ -798,30 +794,6 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onRemoveF
                             当前策略类型不支持叠加条件（composite 请对子策略单独配置，分钟策略不支持）。
                           </div>
                         )}
-                      </Card>
-                    </div>
-                  </div>
-
-                  {/* 策略权重 */}
-                  <div className={page === 'scoring' ? PAGE_ANIM : 'hidden'}>
-                    <div className="space-y-3">
-                      <p className="text-[11px] leading-5 text-muted/70">对通过筛选的候选按因子加权打分排序；评分不改变是否入选，只决定排序先后。权重保存时自动归一。</p>
-                      <Card
-                        icon={Star}
-                        title="策略权重"
-                        accent="text-amber-400"
-                        extra={scoreCount > 0 ? <span className="text-[10px] text-muted/60">{scoreCount} 个因子</span> : undefined}
-                      >
-                        <ScoringEditor
-                          key={detail.id}
-                          value={scoring}
-                          directions={scoringDirections}
-                          fallbackLabels={FIELD_LABEL}
-                          onChange={(nextScoring, nextDirections) => {
-                            setScoring(nextScoring)
-                            setScoringDirections(nextDirections)
-                          }}
-                        />
                       </Card>
                     </div>
                   </div>

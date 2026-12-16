@@ -6,9 +6,11 @@ from fastapi.responses import JSONResponse
 
 from app.api import (
     abnormal,
+    ai_pick,
     alerts,
     analysis,
     backtest,
+    capital_flow,
     chart_indicators,
     config_backup,
     data,
@@ -34,10 +36,12 @@ from app.api import (
     paper,
     pipeline,
     position_policies,
+    reduce_plan,
     regime,
     rps,
     screener,
     sector_rotation,
+    share_unlock,
     signals,
     stock_analysis,
     strategy,
@@ -79,6 +83,7 @@ CORE_ROUTERS = (
     rps.router,
     sector_rotation.router,
     stock_analysis.router,
+    ai_pick.router,
     market_recap.router,
     # 数据管道、扩展数据与引擎任务
     pipeline.router,
@@ -89,6 +94,9 @@ CORE_ROUTERS = (
     task_registry.router,
     engine_jobs.router,
     financials.router,
+    capital_flow.router,
+    reduce_plan.router,
+    share_unlock.router,
     # 策略、信号、告警与系统设置
     settings_api.router,
     upgrade_guard_api.router,

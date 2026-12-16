@@ -129,11 +129,7 @@ META = {
 ${renderBasicFilterPy(bf)}
     },
     "params": [],
-    "scoring": {
-        "change_pct": 0.5, "vol_ratio_5d": 0.5,
-    },
-    "order_by": "score",
-    "descending": True,
+    "order_by": None,
     "limit": 100,
 }
 
@@ -172,9 +168,7 @@ META = {
 ${renderBasicFilterPy(bf)}
     },
     "params": [],
-    "scoring": {},
-    "order_by": "score",
-    "descending": True,
+    "order_by": None,
     "limit": 100,
 }
 

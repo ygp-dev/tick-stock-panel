@@ -29,6 +29,14 @@ export function fmtPct(v: number | null | undefined, digits = 2): string {
   return `${sign}${(v * 100).toFixed(digits)}%`
 }
 
+/** 已经是百分数量纲的字段(后端 value=8.76 表示 8.76%): 只补 % 号, 不再 ×100。
+ *  signed=true 时正数补 +, 用于同比增速这类有方向的指标。 */
+export function fmtPctPoint(v: number | null | undefined, digits = 2, signed = false): string {
+  if (v == null || Number.isNaN(v)) return '—'
+  const sign = signed && v > 0 ? '+' : ''
+  return `${sign}${v.toFixed(digits)}%`
+}
+
 export function fmtVolume(v: number | null | undefined): string {
   if (v == null || Number.isNaN(v)) return '—'
   const sign = v < 0 ? '-' : ''

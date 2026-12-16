@@ -235,3 +235,43 @@ def test_matrix_native_resolves_raw_fields_and_protocol_warmup_without_indicator
     assert {"open", "high", "low", "close", "volume", "amount"} <= set(plan.base_columns)
     assert plan.warmup_bars == 120
     assert plan.full_feature_fallback is False
+
+
+def test_resolver_attaches_overlay_only_financial_and_event_columns():
+    """回归: 叠加条件独占引用的点时/事件列必须进特征计划, 否则面板缺列。
+
+    曾经 overlay_filter 只在 matrix 路径并入 matrix_columns, 面板路径完全没并,
+    策略只要没在 scoring/filter 里用过该因子, 运行期就报「缺失列: pb_latest」。
+    """
+    plan = StrategyDependencyResolver().resolve(
+        _strategy(),
+        params={"rsi_max": 30},
+        basic_filter={"enabled": False},
+        entry_signals=["signal_macd_golden"],
+        exit_signals=["signal_ma20_breakdown"],
+        overrides={
+            "overlay_filter": [
+                {"left": "deducted_net_income_yoy_latest", "op": ">", "right": 0},
+                {"left": "reduce_plan_active", "op": "==", "right": 0},
+                {"left": "pb_latest", "op": "<", "right": 5},
+            ]
+        },
+    )
+
+    assert "deducted_net_income_yoy_latest" in plan.fundamental_columns
+    assert "pb_latest" in plan.fundamental_columns
+    assert "reduce_plan_active" in plan.event_columns
+
+
+def test_resolver_overlay_string_field_does_not_break_panel_path():
+    """面板路径支持字符串扩展列的 contains, 并入时不得因矩阵专用校验抛错。"""
+    plan = StrategyDependencyResolver().resolve(
+        _strategy(),
+        params={"rsi_max": 30},
+        basic_filter={"enabled": False},
+        entry_signals=["signal_macd_golden"],
+        exit_signals=["signal_ma20_breakdown"],
+        overrides={"overlay_filter": [{"left": "industry", "op": "contains", "right": "银行"}]},
+    )
+
+    assert plan.execution_backend != "matrix_native"

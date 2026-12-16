@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +60,22 @@ def _financial_capability_label() -> str:
     return label
 
 
+# 本轮同步中「拉取失败」的错误收集。_fetch_table 是模块级函数, 没有 self,
+# 又刻意把上游异常降级成空 DataFrame(让单表失败不至于打断整轮), 结果「一条都
+# 没拉到」和「拉到了但确实没数据」在上层完全无法区分 —— 2026-12-08 配额耗尽时
+# 就是这样: 三张表零更新, 但每张都走到了 _record_sync, 前端显示"刚刚同步过"。
+# 这里把降级前的异常记录下来, 由 _run_body 决定要不要更新同步时间。
+_FETCH_ERRORS: list[str] = []
+
+
+def _reset_fetch_errors() -> None:
+    _FETCH_ERRORS.clear()
+
+
+def _record_fetch_error(msg: str) -> None:
+    _FETCH_ERRORS.append(msg[:500])
+
+
 def _fetch_table(
     table: str,
     symbols: list[str],
@@ -84,6 +100,7 @@ def _fetch_table(
             df = provider.get_financials(table, symbols, latest_only=latest_only)
         except Exception as e:  # noqa: BLE001
             logger.warning("sync_%s custom provider failed: %s", table, e)
+            _record_fetch_error(f"{type(e).__name__}: {e}")
             return pl.DataFrame()
         if df.is_empty() or "symbol" not in df.columns:
             return pl.DataFrame()
@@ -315,6 +332,11 @@ def get_financial_df(data_dir: Path, table: str) -> pl.DataFrame:
 class FinancialScheduler:
     """独立调度器: 每周同步 metrics, 财务表支持手动同步。"""
 
+    # 自动周期的幂等门槛: 距上次同步不足该天数就跳过。
+    # 没有它的话, 每次容器重启 (改代码重建镜像) 都会在启动 60s 后重跑一轮全市场
+    # 东财回填 (~20 分钟 5900 次请求), 纯属浪费且会撞东财频控。
+    _AUTO_MIN_INTERVAL = timedelta(days=6)
+
     def __init__(self) -> None:
         self._task: asyncio.Task | None = None
         self._running = False
@@ -324,13 +346,18 @@ class FinancialScheduler:
         self._last_sync: dict[str, str] = {}  # {table: iso_timestamp}
         # 手动同步(run_now)是否正在进行。前端据此显示"同步中"并防重复点击。
         self._is_syncing = False
+        # 最近一次同步失败的原因(成功则清空)。上游日配额耗尽/鉴权失效会让整轮
+        # 同步在第一条请求处就注定失败, 需要把原因暴露到 /status, 否则前端只能
+        # 看到"同步中→结束", 用户无法区分"没更新"和"拉失败"。
+        self._last_error: str | None = None
 
     def start(self, data_dir: Path, capset: CapabilitySet, *, auto_schedule: bool = False) -> None:
         """初始化调度器，并按需启动周期同步后台任务。
 
         auto_schedule=False (默认): 仅初始化 (设置数据目录/能力 + 恢复 last_sync),
             供 /api/financials/sync/* 手动同步使用, 不启动自动调度。
-        auto_schedule=True: 额外启动每周一次的 metrics 自动同步 (启动后 60s 首跑)。
+        auto_schedule=True: 额外启动每周一次的自动同步 (启动后 60s 首跑):
+            主源 metrics + 东财 F10 补充回填 (补全扣非净利润/扣非同比等主源没有的列)。
         """
         # 先记录 data_dir/capset, 即使当前无 FINANCIAL 也保留引用:
         # 用户稍后在「设置」页升级到 Expert Key 时, update_capabilities() 会把新 capset
@@ -339,8 +366,16 @@ class FinancialScheduler:
         self._data_dir = data_dir
         self._capset = capset
         if not capset.has(Cap.FINANCIAL) and not _financial_is_custom():
-            logger.info("FinancialScheduler skipped: %s 不可用", _financial_capability_label())
-            return
+            if not auto_schedule:
+                logger.info("FinancialScheduler skipped: %s 不可用", _financial_capability_label())
+                return
+            # 主源不可用时仍要跑: 东财 F10 补充通道不依赖 API Key, 只跑它。
+            # 否则主源 Key 过期/欠费后财务数据会彻底停更, 而选股与 AI 精选仍在
+            # 消费这些列, 表现为"因子在几个月前定格"且没有任何报错。
+            logger.info(
+                "FinancialScheduler: %s 不可用, 仅运行东财 F10 补充通道",
+                _financial_capability_label(),
+            )
         # 从持久化恢复上次同步时间: 重启后前端仍能显示真实最后同步时间,而非"尚未同步"
         try:
             from app.services import preferences
@@ -370,6 +405,20 @@ class FinancialScheduler:
         self._running = True
         self._task = asyncio.create_task(self._run_loop())
         logger.info("FinancialScheduler started (auto-schedule enabled)")
+
+    def _mark_table_synced(self, table: str) -> None:
+        """本表确实拿到数据才更新同步时间; 拉取失败只记错误, 不动 last_sync。
+
+        _fetch_table 把上游异常降级为空帧后, 合并逻辑会把既有数据原样写回,
+        所以「零更新」也能走到这里。若不区分, 前端会显示"刚刚同步过", 把上游
+        配额耗尽/Key 失效完全掩盖掉 —— 用户以为数据是新的, 实际一条没动。
+        """
+        if _FETCH_ERRORS:
+            err = _FETCH_ERRORS[-1]
+            self._last_error = err
+            logger.warning("sync_%s 未取到新数据, 不更新同步时间: %s", table, err)
+            return
+        self._record_sync(table)
 
     def _record_sync(self, table: str) -> None:
         """记录一张表的同步完成时间: 更新内存 + 持久化到 preferences.json。
@@ -409,8 +458,26 @@ class FinancialScheduler:
             self._task = None
         logger.info("FinancialScheduler stopped")
 
+    def _has_primary(self) -> bool:
+        """当前选中的财务主源是否可用 (决定要不要跑 sync_metrics)。"""
+        capset = self._capset
+        return (bool(capset) and capset.has(Cap.FINANCIAL)) or _financial_is_custom()
+
+    def _synced_within(self, key: str, window: timedelta | None = None) -> bool:
+        """该 key 最近一次同步是否落在窗口内 (窗口默认 _AUTO_MIN_INTERVAL)。"""
+        raw = self._last_sync.get(key)
+        if not raw:
+            return False
+        try:
+            last = datetime.fromisoformat(raw)
+        except (TypeError, ValueError):
+            return False
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - last) < (window or self._AUTO_MIN_INTERVAL)
+
     async def _run_loop(self) -> None:
-        """每周执行一次 metrics 同步。"""
+        """每周执行一次: 主源 metrics 同步 + 东财 F10 补充回填。"""
         try:
             while self._running:
                 # 首次启动等 60s, 之后每 7 天执行一次
@@ -418,13 +485,7 @@ class FinancialScheduler:
                 if not self._running:
                     break
 
-                # 每周: 只同步 metrics
-                try:
-                    rows = sync_metrics(self._data_dir, self._capset)
-                    self._record_sync("metrics")
-                    logger.info("FinancialScheduler: metrics synced, %d rows", rows)
-                except Exception as e:
-                    logger.warning("FinancialScheduler: metrics sync failed: %s", e)
+                await self._run_cycle()
 
                 # 等待下一次 (7天)
                 for _ in range(7 * 24 * 60):  # 每分钟检查一次 _running
@@ -434,6 +495,79 @@ class FinancialScheduler:
 
         except asyncio.CancelledError:
             pass
+
+    async def _run_cycle(self) -> None:
+        """一轮自动同步: 先拉主源 (若可用), 再用东财补主源没有的列。
+
+        两步必须分开做: 主源决定"有哪些标的/哪些期", 东财决定"扣非净利润、
+        扣非同比、经营现金流净额"这些主源字段缺失的列 —— 合并由
+        _merge_report_history 按 (symbol, period_end) 取非空值完成, 互不覆盖。
+        """
+        if not self._has_primary():
+            logger.info("FinancialScheduler: 主源不可用, 本轮跳过 metrics 同步")
+        elif self._synced_within("metrics"):
+            logger.info(
+                "FinancialScheduler: metrics 于 %s 刚同步过, 跳过主源拉取",
+                self._last_sync.get("metrics"),
+            )
+        else:
+            try:
+                rows = sync_metrics(self._data_dir, self._capset)
+                self._record_sync("metrics")
+                logger.info("FinancialScheduler: metrics synced, %d rows", rows)
+            except Exception as e:  # noqa: BLE001 — 单轮失败不能打死循环
+                logger.warning("FinancialScheduler: metrics sync failed: %s", e)
+
+        await self._supplement_from_eastmoney()
+
+    async def _supplement_from_eastmoney(self) -> None:
+        """东财 F10 补充回填 metrics 最新一期 (无需 API Key)。
+
+        只取 latest_only=True: 财报季每周补一轮, 单标的一次请求拿最新一期,
+        全市场约 15-25 分钟。历史 50 期仍由用户在页面上手动触发。
+        """
+        if self._synced_within("metrics_f10"):
+            logger.info(
+                "FinancialScheduler: 东财补充于 %s 刚跑过, 跳过",
+                self._last_sync.get("metrics_f10"),
+            )
+            return
+        try:
+            from app.services import financial_supplement as supplement
+        except Exception as e:  # noqa: BLE001
+            logger.warning("FinancialScheduler: 加载东财补充通道失败: %s", e)
+            return
+        if supplement.is_running():
+            logger.info("FinancialScheduler: 东财补充通道正在运行 (可能是手动触发), 本轮跳过")
+            return
+        try:
+            started = supplement.start_backfill(
+                self._data_dir, tables=["metrics"], latest_only=True, scope="all"
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("FinancialScheduler: 启动东财补充失败: %s", e)
+            return
+        if started.get("state") != "running":
+            logger.warning(
+                "FinancialScheduler: 东财补充未启动: %s",
+                started.get("error") or started.get("message"),
+            )
+            return
+
+        while self._running and supplement.is_running():
+            await asyncio.sleep(30)
+
+        state = supplement.status()
+        if state.get("state") == "succeeded":
+            # 单独记一个键: 主源 metrics 与东财补充各自判断新鲜度, 一侧失败
+            # 不会连带把另一侧也判成"刚同步过"。
+            self._record_sync("metrics_f10")
+            logger.info("FinancialScheduler: 东财补充完成, %s", state.get("message"))
+        else:
+            logger.warning(
+                "FinancialScheduler: 东财补充结束于 %s: %s",
+                state.get("state"), state.get("error"),
+            )
 
     def _run_body(self, table: str | None) -> dict[str, int]:
         """同步逻辑本体(不加锁,假设调用方已持有 _is_syncing)。
@@ -451,17 +585,19 @@ class FinancialScheduler:
             }.get(table)
             if not fn:
                 return {}
+            _reset_fetch_errors()
             rows = fn(self._data_dir, self._capset)
-            self._record_sync(table)
+            self._mark_table_synced(table)
             return {table: rows}
         # 全部同步
         symbols = _get_symbols(self._data_dir)
         result: dict[str, int] = {}
         for t in FINANCIAL_TABLES:
+            _reset_fetch_errors()
             result[t] = _sync_history_table_for_symbols(
                 t, symbols, self._data_dir, self._capset
             )
-            self._record_sync(t)
+            self._mark_table_synced(t)
         _refresh_financials_views(self._data_dir)
         return result
 
@@ -483,7 +619,11 @@ class FinancialScheduler:
                 return {"_skipped": 1}
             self._is_syncing = True
         try:
+            self._last_error = None
             return self._run_body(table)
+        except Exception as e:
+            self._last_error = f"{type(e).__name__}: {e}"[:500]
+            raise
         finally:
             with self._lock:
                 self._is_syncing = False
@@ -511,8 +651,10 @@ class FinancialScheduler:
 
         def _bg() -> None:
             try:
+                self._last_error = None
                 self._run_body(table)
             except Exception as e:  # noqa: BLE001
+                self._last_error = f"{type(e).__name__}: {e}"[:500]
                 logger.exception("background financial sync failed: %s", e)
             finally:
                 with self._lock:
@@ -532,6 +674,11 @@ class FinancialScheduler:
     @property
     def last_sync(self) -> dict[str, str]:
         return dict(self._last_sync)
+
+    @property
+    def last_error(self) -> str | None:
+        """最近一次同步的失败原因(成功一次即清空); None = 上次成功或无记录。"""
+        return self._last_error
 
 
 # 全局单例

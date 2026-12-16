@@ -94,6 +94,7 @@ def _concept_preset() -> ExtConfig:
             auth=_fuyao_auth(),
             timeout_seconds=int(_FUYAO_TIMEOUT_S),
             schedule_minutes=1440,
+            schedule_trading_only=True,
             enabled=True,
             fanout={
                 "url": f"{_FUYAO_BASE}{_FUYAO_CONSTITUENTS_PATH}",
@@ -141,6 +142,7 @@ def _industry_preset() -> ExtConfig:
             auth=_fuyao_auth(),
             timeout_seconds=int(_FUYAO_TIMEOUT_S),
             schedule_minutes=1440,
+            schedule_trading_only=True,
             enabled=True,
             fanout={
                 "url": f"{_FUYAO_BASE}{_FUYAO_CONSTITUENTS_PATH}",

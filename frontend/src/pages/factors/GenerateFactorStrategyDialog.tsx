@@ -25,9 +25,7 @@ META = {
         {"id": "exit_score", "label": "离场评分上限", "type": "float", "default": 40.0, "min": 0.0, "max": 100.0, "step": 5.0},
         {"id": "top_rank", "label": "每日入选上限", "type": "int", "default": 20, "min": 1, "max": 100, "step": 1},
     ],
-    "scoring": {},
-    "order_by": "score",
-    "descending": True,
+    "order_by": None,
     "limit": 100,
 }
 

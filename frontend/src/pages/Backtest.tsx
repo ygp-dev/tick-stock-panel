@@ -18,8 +18,8 @@ const MODES: Record<Tab, { title: string; subtitle: string; icon: typeof FlaskCo
     icon: FlaskConical,
   },
   robustness: {
-    title: '验证',
-    subtitle: '稳健参数筛选与滚动样本外检验',
+    title: '稳健性验证',
+    subtitle: '稳健优化、AI 参数迭代、滚动样本外检验与策略守护',
     icon: ShieldCheck,
   },
 }

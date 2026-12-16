@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   applyFilter,
+  allTopicIds,
+  defaultTopicSelection,
   countActiveFilters,
   defaultFilter,
   filterActive,
@@ -11,8 +13,10 @@ import {
   hasPendingFilterExtData,
   loadScreenerFilter,
   mergeExtColumnsParam,
+  rowMatchesTopic,
   saveScreenerFilter,
   type ExtFilterTableSchema,
+  type TopicGroup,
   type ScreenerCondition,
   type ScreenerFilter,
 } from './ScreenerFilter'
@@ -78,7 +82,7 @@ const SAMPLE_ROWS = [
 ]
 
 function makeFilter(conditions: ScreenerCondition[], extra?: Partial<ScreenerFilter>): ScreenerFilter {
-  return { boards: [], excludeST: false, conditions, ...extra }
+  return { boards: [], excludeST: false, topics: [], conditions, ...extra }
 }
 
 describe('ScreenerFilter engine', () => {
@@ -252,5 +256,86 @@ describe('FilterPanel UI', () => {
     expect(document.body.textContent).toContain('通达信人气')
     expect(document.body.textContent).toContain('扩展概念')
     expect(document.body.textContent).not.toContain('市场择时')
+  })
+})
+
+describe('ScreenerFilter topic filtering (OR within topics, AND with other filters)', () => {
+  const TOPICS: TopicGroup[] = [
+    { id: 'chip', label: '芯片', tokens: [{ field: 'concept', name: '芯片概念' }] },
+    { id: 'litho', label: '光刻机', tokens: [{ field: 'concept', name: '光刻机' }] },
+    { id: 'semi', label: '半导体行业', tokens: [{ field: 'industry', name: '半导体' }] },
+    { id: 'electronics', label: '电子行业', tokens: [
+      { field: 'industry', name: '半导体' }, { field: 'industry', name: '光学光电子' },
+    ] },
+  ]
+  const ROWS = [
+    { symbol: 'A', name: '芯片股', ext_gn_ths__所属概念: '芯片概念;存储芯片', ext_hy_ths__所属同花顺行业: '半导体-数字芯片设计' },
+    { symbol: 'B', name: '光刻股', ext_gn_ths__所属概念: '光刻机;先进封装', ext_hy_ths__所属同花顺行业: '光学光电子-光学元件' },
+    { symbol: 'C', name: '银行股', ext_gn_ths__所属概念: '银行', ext_hy_ths__所属同花顺行业: '银行-国有银行' },
+    { symbol: 'D', name: '无题材', ext_gn_ths__所属概念: null, ext_hy_ths__所属同花顺行业: null },
+  ]
+
+  it('matches a topic by exact concept token (not substring)', () => {
+    expect(rowMatchesTopic(ROWS[0], TOPICS[0])).toBe(true)   // 芯片概念 exact
+    expect(rowMatchesTopic(ROWS[2], TOPICS[0])).toBe(false)
+    expect(rowMatchesTopic(ROWS[3], TOPICS[0])).toBe(false)  // null fail-closed
+  })
+
+  it('matches industry tokens split by hyphen', () => {
+    expect(rowMatchesTopic(ROWS[0], TOPICS[2])).toBe(true)   // 半导体
+    expect(rowMatchesTopic(ROWS[1], TOPICS[3])).toBe(true)   // 光学光电子
+  })
+
+  it('OR across selected topics, AND with excludeST', () => {
+    const f = makeFilter([], { topics: ['chip', 'litho'] })
+    expect(applyFilter(ROWS, f, undefined, TOPICS).map(r => r.symbol)).toEqual(['A', 'B'])
+
+    const withST = { ...ROWS[0], name: 'ST芯片股' }
+    expect(applyFilter([withST, ROWS[1]], makeFilter([], { topics: ['chip', 'litho'], excludeST: true }), undefined, TOPICS).map(r => r.symbol)).toEqual(['B'])
+  })
+
+  it('merges required concept/industry ext columns only for selected topics', () => {
+    const conceptOnly = makeFilter([], { topics: ['chip'] })
+    expect(mergeExtColumnsParam('', conceptOnly, undefined, undefined, TOPICS)).toBe('ext_gn_ths.所属概念')
+
+    const both = makeFilter([], { topics: ['chip', 'semi'] })
+    expect(mergeExtColumnsParam('', both, undefined, undefined, TOPICS)).toBe('ext_gn_ths.所属概念,ext_hy_ths.所属同花顺行业')
+
+    const none = makeFilter([], {})
+    expect(mergeExtColumnsParam('', none, undefined, undefined, TOPICS)).toBe('')
+  })
+
+  it('persists topics through storage and counts them as active', () => {
+    localStorage.clear()
+    const f = makeFilter([], { topics: ['chip', 'litho'] })
+    expect(filterActive(f)).toBe(true)
+    expect(countActiveFilters(f)).toBe(1)
+    saveScreenerFilter(f)
+    expect(loadScreenerFilter().topics).toEqual(['chip', 'litho'])
+  })
+})
+
+describe('topic default selection (seed all available once)', () => {
+  const GROUPS: TopicGroup[] = [
+    { id: 'chip', label: '芯片', tokens: [] },
+    { id: 'litho', label: '光刻机', tokens: [] },
+    { id: 'big_consume', label: '大消费', available: false, tokens: [] },
+  ]
+
+  it('allTopicIds excludes unavailable topics', () => {
+    expect(allTopicIds(GROUPS)).toEqual(['chip', 'litho'])
+  })
+
+  it('returns all available ids only on first seed', () => {
+    expect(defaultTopicSelection(GROUPS, false)).toEqual(['chip', 'litho'])
+    expect(defaultTopicSelection(GROUPS, true)).toBeNull()   // 已播种: 尊重用户选择
+  })
+
+  it('waits for the topic list before seeding', () => {
+    expect(defaultTopicSelection([], false)).toBeNull()
+  })
+
+  it('does not seed when no topic is available', () => {
+    expect(defaultTopicSelection([GROUPS[2]], false)).toBeNull()
   })
 })
