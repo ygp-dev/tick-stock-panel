@@ -25,6 +25,47 @@ export const BUILTIN_DEFAULT_BASIC_FILTER: DefaultStrategyBasicFilter = {
   bias_angle_max: 1,
   exclude_st: true,
   boards: ['沪主板', '深主板', '创业板', '科创板'],
+  // 选后审: 开关默认全关 (不影响现有结果), 阈值给默认值, 打开开关即按默认值生效
+  post_macd_enabled: false,
+  post_quarter_low_enabled: false, post_quarter_low_max: 0.3,
+  post_daily_low_enabled: false, post_daily_low_max: 0.3,
+  post_chip_low_enabled: false, post_chip_low_max: 0.3,
+  post_chip_single_peak: false,
+  post_f10_risk_exclude: false,
+  post_interval_gain_enabled: false, post_interval_gain_max: 0.2, post_interval_days: 20,
+  post_turnover_enabled: false, post_turnover_min: 3, post_turnover_max: 15,
+  post_main_inflow_positive: false,
+  post_stand_firm: false,
+}
+
+/** 归属策略层 params 的键 (其余键写入 basic_filter)。乖离角 + 全部选后审字段。 */
+export const PARAM_LAYER_KEYS = new Set<keyof DefaultStrategyBasicFilter>([
+  'bias_angle_max',
+  'post_macd_enabled',
+  'post_quarter_low_enabled', 'post_quarter_low_max',
+  'post_daily_low_enabled', 'post_daily_low_max',
+  'post_chip_low_enabled', 'post_chip_low_max',
+  'post_chip_single_peak',
+  'post_f10_risk_exclude',
+  'post_interval_gain_enabled', 'post_interval_gain_max', 'post_interval_days',
+  'post_turnover_enabled', 'post_turnover_min', 'post_turnover_max',
+  'post_main_inflow_positive',
+  'post_stand_firm',
+])
+
+/** 把待应用的字段拆成 basic_filter 与 params 两包 (后端两者都是字段级合并)。 */
+function splitFields(
+  bf: DefaultStrategyBasicFilter,
+  keys?: (keyof DefaultStrategyBasicFilter)[],
+): { basic: Record<string, any>; params: Record<string, any> } {
+  const basic: Record<string, any> = {}
+  const params: Record<string, any> = {}
+  const list = keys ?? (Object.keys(bf) as (keyof DefaultStrategyBasicFilter)[])
+  for (const k of list) {
+    if (PARAM_LAYER_KEYS.has(k)) params[k] = bf[k]
+    else basic[k] = bf[k]
+  }
+  return { basic, params }
 }
 
 export function loadDefaultBasicFilter(): DefaultStrategyBasicFilter {
@@ -43,6 +84,46 @@ interface Props {
   onClose: () => void
   /** 应用完成回调 (带上被应用的策略 ID): 供选股页立即重跑, 否则页面仍显示旧缓存。 */
   onApplied?: (strategyIds: string[]) => void
+}
+
+// 选后审行的小控件: 开关 + 数值输入
+function PostToggle({ checked, onChange }: { checked: boolean; onChange: () => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={onChange}
+      className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+        checked ? 'bg-accent' : 'bg-elevated'
+      }`}
+    >
+      <span className={`inline-block h-3 w-3 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+        checked ? 'translate-x-[14px]' : 'translate-x-0.5'
+      }`} />
+    </button>
+  )
+}
+
+function PostNumInput({
+  value, onChange, step = 0.05, title, width = 'w-[64px]',
+}: {
+  value: number | null
+  onChange: (v: number | null) => void
+  step?: number
+  title: string
+  width?: string
+}) {
+  return (
+    <input
+      type="number"
+      value={value ?? ''}
+      step={step}
+      title={title}
+      onChange={e => onChange(e.target.value === '' ? null : Number(e.target.value))}
+      className={`h-7 ${width} rounded-[6px] border border-border bg-base px-2 text-center text-xs font-mono text-foreground focus:outline-none focus:border-accent/50`}
+    />
+  )
 }
 
 export function DefaultStrategyParamsDialog({ show, onClose, onApplied }: Props) {
@@ -89,16 +170,14 @@ export function DefaultStrategyParamsDialog({ show, onClose, onApplied }: Props)
     if (!ids.length) return
     setApplyPhase('applying')
     setApplyProgress({ done: 0, total: ids.length, failed: 0 })
-    // 小并发分批 PATCH: 基础过滤项整体写入, 但乖离角从 basic_filter 中剥离 ——
-    // 它只作为策略参数 params.bias_angle_max 生效, 按策略自身 ma_period (MA25/MA120) 计算。
-    // 后端 basic_filter / params 都做字段级合并, 不会冲掉策略其它已调项。
+    // 小并发分批 PATCH: 基础过滤项写入 basic_filter; 乖离角与选后审字段属策略层,
+    // 写入 params (后端 basic_filter / params 都做字段级合并, 不冲掉策略其它已调项)。
     let failed = 0
     const CHUNK = 8
-    const { bias_angle_max, ...basicOnly } = bf
-    const paramPatch = { bias_angle_max }
+    const { basic, params } = splitFields(bf)
     for (let i = 0; i < ids.length; i += CHUNK) {
       const results = await Promise.allSettled(
-        ids.slice(i, i + CHUNK).map(id => api.strategyPatchConfig(id, { basic_filter: basicOnly, params: paramPatch })),
+        ids.slice(i, i + CHUNK).map(id => api.strategyPatchConfig(id, { basic_filter: basic, params })),
       )
       failed += results.filter(r => r.status === 'rejected').length
       setApplyProgress({ done: Math.min(i + CHUNK, ids.length), total: ids.length, failed })
@@ -117,30 +196,27 @@ export function DefaultStrategyParamsDialog({ show, onClose, onApplied }: Props)
     }
   }
 
-  /** 把单个字段 (或一组字段, 如价格的 min/max) 应用到全部策略。 */
+  /** 把单个字段 (或一组字段) 应用到全部策略: 自动分流 basic_filter / params。 */
   const applyFields = async (keys: (keyof DefaultStrategyBasicFilter)[], label: string) => {
     const ids = strategyChoices.map(p => p.id)
     if (!ids.length || applyingField) return
-    const patch: Record<string, any> = {}
-    for (const k of keys) patch[k] = bf[k]
-    // 乖离角只属于策略层: 单项应用时只写 params, 不进 basic_filter。
-    const isBias = keys.includes('bias_angle_max')
-    const paramPatch = isBias ? { bias_angle_max: bf.bias_angle_max } : null
+    const { basic, params } = splitFields(bf, keys)
+    const payload: Record<string, any> = {}
+    if (Object.keys(basic).length) payload.basic_filter = basic
+    if (Object.keys(params).length) payload.params = params
     setApplyingField(label)
     let failed = 0
     const CHUNK = 8
     for (let i = 0; i < ids.length; i += CHUNK) {
       const results = await Promise.allSettled(
-        ids.slice(i, i + CHUNK).map(id => api.strategyPatchConfig(id,
-          isBias
-            ? { params: paramPatch! }
-            : { basic_filter: patch },
-        )),
+        ids.slice(i, i + CHUNK).map(id => api.strategyPatchConfig(id, payload)),
       )
       failed += results.filter(r => r.status === 'rejected').length
     }
     // 同步该项到默认配置, 之后新建策略沿用; 其它未应用的编辑不写入。
     const saved = loadDefaultBasicFilter()
+    const patch: Record<string, any> = {}
+    for (const k of keys) patch[k] = bf[k]
     storage.defaultStrategyBasicFilter.set({ ...saved, ...patch })
     qc.invalidateQueries({ queryKey: ['screener-strategies'] })
     setApplyingField(null)
@@ -189,7 +265,7 @@ export function DefaultStrategyParamsDialog({ show, onClose, onApplied }: Props)
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
         <p className="text-[11px] text-muted leading-relaxed">
           之后新建的策略（含 AI 生成）将默认使用以下基础过滤参数；已存在的策略不受影响。
-          每行右侧「应用」只把该项同步到全部存量策略，底部「一键应用」则同步全部参数。
+          每行右侧「应用」只把该项同步到全部存量策略（含乖离角与选后审开关/阈值），底部「一键应用」则同步全部参数。
         </p>
         <div className="space-y-2">
           <div className="flex items-center gap-1.5">
@@ -253,6 +329,108 @@ export function DefaultStrategyParamsDialog({ show, onClose, onApplied }: Props)
             <span className="flex-1" />
             <ApplyFieldButton label="ST" keys={['exclude_st']} />
           </div>
+
+          {/* ── 选后审过滤: 策略层 params, 开关默认全关, 阈值带默认值 ── */}
+          <div className="mt-3 border-t border-border/40 pt-2 space-y-1.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[11px] font-medium text-foreground">选后审过滤</span>
+              <span className="text-[10px] leading-tight text-muted text-right">开关默认全关；打开后按右侧默认阈值生效，可逐项或一键同步到全部策略</span>
+            </div>
+
+            <div className="flex items-center gap-1.5" title="DIF > DEA (多头排列) 且 MACD 柱 > 0">
+              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">MACD多头</span>
+              <PostToggle checked={bf.post_macd_enabled} onChange={() => set('post_macd_enabled', !bf.post_macd_enabled)} />
+              <span className="w-3 text-[10px] text-muted/60">{bf.post_macd_enabled ? '开' : '关'}</span>
+              <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">DIF&gt;DEA 且柱&gt;0</span>
+              <ApplyFieldButton label="MACD多头" keys={['post_macd_enabled']} />
+            </div>
+
+            <div className="flex items-center gap-1.5" title="现价处于近 60 交易日的价格区间分位 ≤ 阈值 (0~1, 越小越低位)">
+              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">季K低位</span>
+              <PostToggle checked={bf.post_quarter_low_enabled} onChange={() => set('post_quarter_low_enabled', !bf.post_quarter_low_enabled)} />
+              <span className="w-3 text-[10px] text-muted/60">{bf.post_quarter_low_enabled ? '开' : '关'}</span>
+              <span className="text-[10px] text-muted">分位≤</span>
+              <PostNumInput value={bf.post_quarter_low_max} onChange={v => set('post_quarter_low_max', v)} title="季K低位分位上限 (0~1)" />
+              <span className="flex-1" />
+              <ApplyFieldButton label="季K低位" keys={['post_quarter_low_enabled', 'post_quarter_low_max']} />
+            </div>
+
+            <div className="flex items-center gap-1.5" title="现价处于近 250 交易日的价格区间分位 ≤ 阈值 (0~1, 越小越低位)">
+              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">日K低位</span>
+              <PostToggle checked={bf.post_daily_low_enabled} onChange={() => set('post_daily_low_enabled', !bf.post_daily_low_enabled)} />
+              <span className="w-3 text-[10px] text-muted/60">{bf.post_daily_low_enabled ? '开' : '关'}</span>
+              <span className="text-[10px] text-muted">分位≤</span>
+              <PostNumInput value={bf.post_daily_low_max} onChange={v => set('post_daily_low_max', v)} title="日K低位分位上限 (0~1)" />
+              <span className="flex-1" />
+              <ApplyFieldButton label="日K低位" keys={['post_daily_low_enabled', 'post_daily_low_max']} />
+            </div>
+
+            <div className="flex items-center gap-1.5" title="筹码峰位所处价格区间分位 ≤ 阈值 (0~1, 越小越低位)">
+              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">筹码低位</span>
+              <PostToggle checked={bf.post_chip_low_enabled} onChange={() => set('post_chip_low_enabled', !bf.post_chip_low_enabled)} />
+              <span className="w-3 text-[10px] text-muted/60">{bf.post_chip_low_enabled ? '开' : '关'}</span>
+              <span className="text-[10px] text-muted">分位≤</span>
+              <PostNumInput value={bf.post_chip_low_max} onChange={v => set('post_chip_low_max', v)} title="筹码峰位分位上限 (0~1)" />
+              <span className="flex-1" />
+              <ApplyFieldButton label="筹码低位" keys={['post_chip_low_enabled', 'post_chip_low_max']} />
+            </div>
+
+            <div className="flex items-center gap-1.5" title="单峰密集且峰位价 < 平均成本">
+              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">筹码单峰</span>
+              <PostToggle checked={bf.post_chip_single_peak} onChange={() => set('post_chip_single_peak', !bf.post_chip_single_peak)} />
+              <span className="w-3 text-[10px] text-muted/60">{bf.post_chip_single_peak ? '开' : '关'}</span>
+              <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">单峰且峰位&lt;平均成本</span>
+              <ApplyFieldButton label="筹码单峰" keys={['post_chip_single_peak']} />
+            </div>
+
+            <div className="flex items-center gap-1.5" title="处罚/诉讼/问询函/业绩预亏/高比例质押等风险公告命中即剔除">
+              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">F10风险</span>
+              <PostToggle checked={bf.post_f10_risk_exclude} onChange={() => set('post_f10_risk_exclude', !bf.post_f10_risk_exclude)} />
+              <span className="w-3 text-[10px] text-muted/60">{bf.post_f10_risk_exclude ? '开' : '关'}</span>
+              <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">风险公告命中即剔除</span>
+              <ApplyFieldButton label="F10风险" keys={['post_f10_risk_exclude']} />
+            </div>
+
+            <div className="flex items-center gap-1.5" title="近 N 个交易日区间涨幅 ≤ 阈值 (0.2 = 20%)">
+              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">区间涨幅</span>
+              <PostToggle checked={bf.post_interval_gain_enabled} onChange={() => set('post_interval_gain_enabled', !bf.post_interval_gain_enabled)} />
+              <span className="w-3 text-[10px] text-muted/60">{bf.post_interval_gain_enabled ? '开' : '关'}</span>
+              <span className="text-[10px] text-muted">涨幅≤</span>
+              <PostNumInput value={bf.post_interval_gain_max} onChange={v => set('post_interval_gain_max', v)} title="区间涨幅上限 (0.2=20%)" />
+              <PostNumInput value={bf.post_interval_days} onChange={v => set('post_interval_days', v)} step={1} width="w-[48px]" title="区间交易日数 (如 20)" />
+              <span className="text-[10px] text-muted">日</span>
+              <span className="flex-1" />
+              <ApplyFieldButton label="区间涨幅" keys={['post_interval_gain_enabled', 'post_interval_gain_max', 'post_interval_days']} />
+            </div>
+
+            <div className="flex items-center gap-1.5" title="当日换手率落在 [下限, 上限] 百分数区间 (默认 3~15%)">
+              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">换手率</span>
+              <PostToggle checked={bf.post_turnover_enabled} onChange={() => set('post_turnover_enabled', !bf.post_turnover_enabled)} />
+              <span className="w-3 text-[10px] text-muted/60">{bf.post_turnover_enabled ? '开' : '关'}</span>
+              <PostNumInput value={bf.post_turnover_min} onChange={v => set('post_turnover_min', v)} step={1} width="w-[56px]" title="换手率下限 (%)" />
+              <span className="text-[10px] text-muted">~</span>
+              <PostNumInput value={bf.post_turnover_max} onChange={v => set('post_turnover_max', v)} step={1} width="w-[56px]" title="换手率上限 (%)" />
+              <span className="text-[10px] text-muted">%</span>
+              <span className="flex-1" />
+              <ApplyFieldButton label="选后审换手率" keys={['post_turnover_enabled', 'post_turnover_min', 'post_turnover_max']} />
+            </div>
+
+            <div className="flex items-center gap-1.5" title="主力净流入 > 0 (近似外盘 > 内盘; 依赖资金流数据覆盖)">
+              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">主力净流入</span>
+              <PostToggle checked={bf.post_main_inflow_positive} onChange={() => set('post_main_inflow_positive', !bf.post_main_inflow_positive)} />
+              <span className="w-3 text-[10px] text-muted/60">{bf.post_main_inflow_positive ? '开' : '关'}</span>
+              <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">&gt;0 近似外盘&gt;内盘</span>
+              <ApplyFieldButton label="主力净流入" keys={['post_main_inflow_positive']} />
+            </div>
+
+            <div className="flex items-center gap-1.5" title="信号次日收阳且收盘 ≥ 信号日最高价">
+              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">站稳新高</span>
+              <PostToggle checked={bf.post_stand_firm} onChange={() => set('post_stand_firm', !bf.post_stand_firm)} />
+              <span className="w-3 text-[10px] text-muted/60">{bf.post_stand_firm ? '开' : '关'}</span>
+              <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">次日阳线且破信号日高</span>
+              <ApplyFieldButton label="站稳新高" keys={['post_stand_firm']} />
+            </div>
+          </div>
         </div>
       </div>
 
@@ -271,7 +449,7 @@ export function DefaultStrategyParamsDialog({ show, onClose, onApplied }: Props)
         {applyPhase === 'confirm' && (
           <div className="flex items-center gap-2">
             <span className="flex-1 text-[11px] text-muted leading-tight">
-              将覆盖全部 <span className="text-amber-500 font-medium">{strategyCount}</span> 个策略的基础参数（只动基础过滤，不碰各策略的参数/评分），重跑后生效。
+              将覆盖全部 <span className="text-amber-500 font-medium">{strategyCount}</span> 个策略的基础参数与选后审开关/阈值（逐项合并，不碰各策略其它参数/评分），重跑后生效。
             </span>
             <button onClick={() => setApplyPhase('idle')}
               className="px-2.5 py-1.5 rounded-btn text-xs text-secondary border border-border hover:text-foreground transition-colors cursor-pointer shrink-0">取消</button>

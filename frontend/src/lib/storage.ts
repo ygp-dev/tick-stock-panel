@@ -52,6 +52,24 @@ export interface DefaultStrategyBasicFilter {
   price_angle_diff_max?: number | null
   exclude_st: boolean
   boards: string[]
+  // ── 选后审过滤 (策略层 params, 默认全部关闭; 「默认基础参数」弹窗可同步到全部策略) ──
+  post_macd_enabled: boolean
+  post_quarter_low_enabled: boolean
+  post_quarter_low_max: number | null
+  post_daily_low_enabled: boolean
+  post_daily_low_max: number | null
+  post_chip_low_enabled: boolean
+  post_chip_low_max: number | null
+  post_chip_single_peak: boolean
+  post_f10_risk_exclude: boolean
+  post_interval_gain_enabled: boolean
+  post_interval_gain_max: number | null
+  post_interval_days: number | null
+  post_turnover_enabled: boolean
+  post_turnover_min: number | null
+  post_turnover_max: number | null
+  post_main_inflow_positive: boolean
+  post_stand_firm: boolean
 }
 
 export const storage = {

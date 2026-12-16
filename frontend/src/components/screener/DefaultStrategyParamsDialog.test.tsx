@@ -6,7 +6,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { DefaultStrategyParamsDialog, BUILTIN_DEFAULT_BASIC_FILTER, loadDefaultBasicFilter } from './DefaultStrategyParamsDialog'
+import { DefaultStrategyParamsDialog, BUILTIN_DEFAULT_BASIC_FILTER, PARAM_LAYER_KEYS, loadDefaultBasicFilter } from './DefaultStrategyParamsDialog'
 import { buildCustomTemplate, renderBasicFilterPy } from './StrategyBuilderDialog'
 import { storage } from '@/lib/storage'
 import { api } from '@/lib/api'
@@ -165,16 +165,53 @@ it('apply requires confirm, then patches every strategy with current values', as
   expect(mockPatchConfig).toHaveBeenCalledTimes(2)
   const ids = mockPatchConfig.mock.calls.map(c => c[0])
   expect(ids).toEqual(['strategy_a', 'strategy_b'])
-  for (const call of mockPatchConfig.mock.calls) {
-    const { bias_angle_max, ...basicOnly } = { ...BUILTIN_DEFAULT_BASIC_FILTER, price_min: 3 }
-    expect(call[1]).toEqual({
-      // 乖离角属策略层, 从基础过滤中剥离, 只写 params
-      basic_filter: basicOnly,
-      params: { bias_angle_max },
-    })
+  const expected = { ...BUILTIN_DEFAULT_BASIC_FILTER, price_min: 3 }
+  const basicOnly: Record<string, any> = {}
+  const params: Record<string, any> = {}
+  for (const [k, v] of Object.entries(expected)) {
+    if (PARAM_LAYER_KEYS.has(k as keyof typeof expected)) params[k] = v
+    else basicOnly[k] = v
   }
+  for (const call of mockPatchConfig.mock.calls) {
+    expect(call[1]).toEqual({ basic_filter: basicOnly, params })
+  }
+  // 选后审开关 + 默认阈值一并同步 (默认全关, 阈值带默认值)
+  expect(params.post_macd_enabled).toBe(false)
+  expect(params.post_quarter_low_max).toBe(0.3)
+  expect(params.post_interval_gain_max).toBe(0.2)
+  expect(params.post_interval_days).toBe(20)
+  expect(params.post_turnover_min).toBe(3)
+  expect(params.post_turnover_max).toBe(15)
+  expect((basicOnly as Record<string, any>).post_turnover_min).toBeUndefined()
   // 应用即所见: 同时存为默认配置
   expect(storage.defaultStrategyBasicFilter.get(null)?.price_min).toBe(3)
+})
+
+it('single-field 应用 for 选后审 writes only params (switch + threshold)', async () => {
+  await render({ show: true })
+  const numInput = container.querySelector<HTMLInputElement>('input[title="季K低位分位上限 (0~1)"]')!
+  const row = numInput.closest('div')!
+  const toggle = row.querySelector<HTMLButtonElement>('button[role="switch"]')!
+  const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  act(() => { toggle.click() })
+  act(() => {
+    nativeSetter.call(numInput, '0.25')
+    numInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  // 状态更新后重新取按钮 (ApplyFieldButton 为内联组件, 重渲后旧节点已脱离)
+  const apply = container.querySelector<HTMLButtonElement>('button[title="把「季K低位」当前值应用到全部股票策略"]')!
+  await act(async () => { apply.click() })
+  await act(async () => {})
+
+  expect(mockPatchConfig).toHaveBeenCalledTimes(2)
+  for (const call of mockPatchConfig.mock.calls) {
+    expect(call[1]).toEqual({
+      params: { post_quarter_low_enabled: true, post_quarter_low_max: 0.25 },
+    })
+  }
+  const saved = storage.defaultStrategyBasicFilter.get(null)!
+  expect(saved.post_quarter_low_enabled).toBe(true)
+  expect(saved.post_quarter_low_max).toBeCloseTo(0.25)
 })
 
 it('single-field 应用 for 乖离角 only patches strategy params, not basic_filter', async () => {
