@@ -20,6 +20,7 @@ from app.api import (
     ext_data,
     ext_pages,
     factors,
+    f10_risk,
     financials,
     guardian,
     import_center,
@@ -96,6 +97,7 @@ CORE_ROUTERS = (
     financials.router,
     capital_flow.router,
     reduce_plan.router,
+    f10_risk.router,
     share_unlock.router,
     # 策略、信号、告警与系统设置
     settings_api.router,

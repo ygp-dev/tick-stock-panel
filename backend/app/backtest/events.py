@@ -79,6 +79,15 @@ EVENT_FACTORS: dict[str, dict[str, Any]] = {
         "aggregate": "count",
         "fill": 0.0,
     },
+    # F10 风险事件 (处罚/诉讼/问询函/业绩预亏/大比例质押):
+    # f10_risk_sync 把每类风险展开为 [公告日, 公告日 + 风险窗口] 的区间,
+    # 区间内命中为 1, 选后审据此硬淘汰。风险窗口默认 60 个自然日 (meta 可调)。
+    "f10_risk_active": {
+        "dataset": "f10_risk",
+        "aggregate": "count",
+        "transform": "flag",
+        "fill": 0.0,
+    },
 }
 
 EVENT_FACTOR_NAMES = frozenset(EVENT_FACTORS)

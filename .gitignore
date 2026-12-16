@@ -140,3 +140,5 @@ frontend/dist_build/
 
 # 本地分析资料(同花顺对比图/脚本/报告, 仅本地保留)
 analysis_archive/
+
+backend/app/strategy/chip_profile.py
