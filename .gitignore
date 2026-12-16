@@ -137,3 +137,6 @@ start-source.bat
 
 # 本机 Docker 镜像构建用的前端产物目录(非源码)
 frontend/dist_build/
+
+# 本地分析资料(同花顺对比图/脚本/报告, 仅本地保留)
+analysis_archive/
