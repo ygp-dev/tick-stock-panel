@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import threading
@@ -152,7 +153,7 @@ _TABLE_TTLS = {
     for name in (
         "daily", "enriched", "index_daily", "index_enriched", "index_instruments",
         "etf_daily", "etf_enriched", "etf_instruments", "minute", "adj_factor",
-        "instruments", "financials",
+        "instruments", "financials", "ratings",
     )
 }
 _status_cache = DataStatusCache({**_TABLE_TTLS, "storage": 60.0, "last_runs": float("inf")})
@@ -507,6 +508,86 @@ def _safe_aggregate_financials(repo) -> dict | None:
     }
 
 
+def _safe_aggregate_ratings(repo) -> dict | None:
+    """机构评级覆盖统计 — 按研报日分区轻量聚合。
+
+    不进 DuckDB: ratings 是按日分区的长表, 每天一篇十几行, 只读 symbol /
+    rating_value 两列即可; 覆盖率分母取 instruments 全市场标的数。
+    """
+    root = repo.store.data_dir / "ratings"
+    paths = sorted(root.glob("date=*/part.parquet")) if root.exists() else []
+    if not paths:
+        return None
+
+    try:
+        import polars as pl
+    except ImportError:  # pragma: no cover - 运行环境已有 polars
+        return None
+
+    frames: list = []
+    valid_dates: list[str] = []
+    latest_frame = None
+    for path in paths:
+        day = path.parent.name.removeprefix("date=")
+        try:
+            frame = pl.read_parquet(path, columns=["symbol", "rating_value"])
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("aggregate ratings %s failed: %s", path, exc)
+            continue
+        if frame.is_empty():
+            continue
+        frames.append(frame)
+        valid_dates.append(day)
+        latest_frame = frame
+
+    if not frames:
+        return None
+    try:
+        frame = pl.concat(frames, how="vertical")
+        # 必须在同一行上成对过滤空 symbol 与取评级值, 分别过滤两个列表会
+        # 让 zip 按错位配对, 把某行的买入评级算到另一行标的上。
+        frame = frame.filter(
+            pl.col("symbol").is_not_null() & (pl.col("symbol").cast(pl.Utf8).str.strip_chars() != "")
+        ).with_columns(
+            pl.col("rating_value").cast(pl.Utf8, strict=False).alias("_rating")
+        )
+        if frame.is_empty():
+            return None
+        symbols = frame["symbol"].to_list()
+        values = frame["_rating"].to_list()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("aggregate ratings concat failed: %s", exc)
+        return None
+
+    buy_pairs = [(s, v) for s, v in zip(symbols, values, strict=False) if v in {"3", "2"}]
+    covered = len(set(symbols))
+    total = _count_instruments_symbols(repo)
+    valid_dates.sort()
+
+    coverage_start = None
+    meta = root / "meta.json"
+    if meta.exists():
+        try:
+            coverage_start = json.loads(meta.read_text(encoding="utf-8")).get("coverage_start")
+        except (OSError, ValueError):
+            coverage_start = None
+
+    return {
+        "rows": len(symbols),
+        "symbols_covered": covered,
+        "symbols_total": total,
+        "coverage_ratio": round(covered / total, 4) if total else 0.0,
+        "earliest_date": valid_dates[0],
+        "latest_date": valid_dates[-1],
+        "trading_days": len(valid_dates),
+        "latest_rows": latest_frame.height if latest_frame is not None else 0,
+        "latest_symbols": latest_frame["symbol"].n_unique() if latest_frame is not None else 0,
+        "buy_increase_rows": len(buy_pairs),
+        "buy_increase_symbols": len({s for s, _ in buy_pairs}),
+        "coverage_start": coverage_start,
+    }
+
+
 def _scan_dir_stats(dirpath: Path) -> tuple[int, float]:
     """单次遍历统计目录下文件数和总大小(MB)。比 rglob+stat 快很多。"""
     if not dirpath.exists():
@@ -567,6 +648,9 @@ def _compute_storage(data_dir: Path) -> dict:
         "adj_factor": data_dir / "adj_factor",
         "instruments": data_dir / "instruments",
         "ext_data": data_dir / "ext_data",
+        "capital_flow": data_dir / "capital_flow",
+        "ratings": data_dir / "ratings",
+        "events": data_dir / "events",
     }
     stats = {}
     total_size = 0
@@ -598,6 +682,15 @@ def _compute_storage(data_dir: Path) -> dict:
                 total_size += entry.stat().st_size / 1048576
             except OSError:
                 pass
+    # 聚合展示: 指数 / ETF (三个子目录合并为一个条目), 避免前端逐项拼
+    for prefix, parts in (
+        ("index", ("index_daily", "index_enriched", "index_instruments")),
+        ("etf", ("etf_daily", "etf_enriched", "etf_instruments", "etf_adj_factor")),
+    ):
+        stats[f"{prefix}_files"] = sum(int(stats.get(f"{p}_files") or 0) for p in parts)
+        stats[f"{prefix}_size_mb"] = round(
+            sum(float(stats.get(f"{p}_size_mb") or 0) for p in parts), 2
+        )
     stats["total_size_mb"] = round(total_size, 2)
     return stats
 
@@ -653,6 +746,7 @@ async def status(request: Request) -> dict:
         "adj_factor": _safe_aggregate_adj_factor,
         "instruments": _safe_aggregate_instruments,
         "financials": _safe_aggregate_financials,
+        "ratings": _safe_aggregate_ratings,
     }
     loaders = {name: lambda fetch=fetch: fetch(repo) for name, fetch in aggregates.items()}
     loaders["storage"] = lambda: _compute_storage(repo.store.data_dir)
@@ -727,7 +821,7 @@ def _clear_data_impl(request: Request):
         "kline_daily", "kline_daily_enriched", "kline_index_daily", "kline_index_enriched",
         "kline_etf_daily", "kline_etf_enriched", "kline_etf_minute", "kline_minute",
         "adj_factor", "adj_factor_etf", "instruments", "instruments_index", "instruments_etf", "pools", "financials",
-        "backtest_results", "screener_results", "ai_cache",
+        "backtest_results", "screener_results", "ai_cache", "ratings",
     ):
         d = data_dir / sub
         if not d.exists():
@@ -753,6 +847,9 @@ def _clear_data_impl(request: Request):
             raise
 
     clear_assets(data_dir, {"stock", "etf", "index"})
+    # 评级同步的断点状态随研报一起清掉, 否则清库后调度器会误判历史日期已完成。
+    for name in (".rating_sync_state.json", "meta.json"):
+        (data_dir / "ratings" / name).unlink(missing_ok=True)
     (data_dir / "user_data" / "integrity_report.json").unlink(missing_ok=True)
     # 清除同步历史（内存 + 磁盘 job_store/ 文件夹）
     from app.services.pipeline_jobs import job_store
@@ -977,3 +1074,29 @@ def refresh_cache(request: Request) -> dict:
     ScreenerService.clear_history_cache()
     logger.info("refresh-cache: Polars 缓存已重建")
     return {"ok": True}
+
+
+@router.post("/refresh-cache/async")
+def refresh_cache_async(request: Request) -> dict:
+    """异步重建 Polars 内存缓存, 返回 job_id (轮询 /api/pipeline/jobs/{id})。
+
+    clear/refresh 会短时影响并发读, 故与写盘任务共享重任务槽并暂停实时行情;
+    旧 /refresh-cache 端点契约保持不变。
+    """
+    from app.services.sync_job_runner import start_sync_job
+
+    repo = request.app.state.repo
+
+    def operation(progress):
+        progress("init", 10, "清理 Polars 内存缓存…")
+        repo.clear_cache()
+        progress("refresh_views", 40, "重建缓存…")
+        repo.refresh_cache()
+        from app.api.overview import invalidate_overview_cache
+        invalidate_overview_cache()
+        from app.services.screener import ScreenerService
+        ScreenerService.clear_history_cache()
+        progress("done", 100, "缓存已重建")
+        return {"ok": True}
+
+    return start_sync_job(request, operation=operation, label="refresh-cache")

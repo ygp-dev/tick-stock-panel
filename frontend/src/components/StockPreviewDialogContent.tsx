@@ -893,7 +893,10 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             className={cn(
               'relative rounded-dialog border border-border bg-surface shadow-2xl shadow-black/50 overflow-hidden flex flex-col',
-              maximized ? 'w-screen h-screen max-w-none max-h-none rounded-none' : 'w-[96vw] max-w-[1360px] h-[min(92vh,960px)] max-h-[95vh] sm:w-[94vw]',
+              // 尺寸用遮罩层百分比而非 vh/vw: #root 在界面缩放时为 transform: scale(z),
+              // 遮罩 fixed inset-0 的布局盒 = 视口/z, 百分比换算后视觉恒为视口的 94%/92%;
+              // 而 vh/vw 不随 #root 缩放, 125% 缩放时 92vh 会变成 115vh 把顶栏挤出屏幕。
+              maximized ? 'w-full h-full max-w-none max-h-none rounded-none' : 'w-[96%] max-w-[1360px] h-[92%] max-h-[960px] sm:w-[94%]',
             )}
             role="dialog"
             aria-modal="true"

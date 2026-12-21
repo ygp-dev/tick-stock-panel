@@ -94,3 +94,35 @@ def test_daily_loop_timeout_marks_failed(monkeypatch):
     assert df.is_empty()
     assert sorted(failed) == ["000001.SZ", "600000.SH"]
     assert [b[0] for b in beats] == [1, 2]
+
+
+class _SSLFailKlines:
+    @staticmethod
+    def batch(*args, **kwargs):
+        # 真实场景: free-api SSL EOF / 连接重置, 属于通用 Exception 而非 SDK 超时
+        raise ConnectionError("[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol")
+
+
+class _SSLFailClient:
+    klines = _SSLFailKlines
+
+
+def test_daily_loop_connect_error_keeps_heartbeat(monkeypatch):
+    """回归 2026-12-17 失败: SSL 连接失败分块也必须推进心跳。
+
+    否则 60 个分块连续失败时 last_progress_at 冻结, 被停滞检测误判卡死,
+    任务被标记 failed 后拉取线程仍继续跑成僵尸线程。
+    """
+    monkeypatch.setattr(kline_sync, "get_client", lambda: _SSLFailClient())
+
+    beats: list[tuple[int, int]] = []
+    failed: list[str] = []
+    df = kline_sync.sync_daily_batch(
+        ["600000.SH", "000001.SZ"], count=250, batch_size=1, rpm=None,
+        on_chunk_done=lambda cur, total: beats.append((cur, total)),
+        failed_out=failed,
+    )
+
+    assert df.is_empty()
+    assert sorted(failed) == ["000001.SZ", "600000.SH"]
+    assert [b[0] for b in beats] == [1, 2]

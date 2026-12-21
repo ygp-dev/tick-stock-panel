@@ -92,6 +92,20 @@ def test_manual_scan_does_not_label_unknown_holiday_as_missing(tmp_path, monkeyp
     assert len(issues) == 1 and issues[0].kind == "unconfirmed"
 
 
+def test_unavailable_calendar_still_excludes_announced_holidays(tmp_path, monkeypatch):
+    monkeypatch.setattr(data_integrity, "_trading_calendar", lambda: None)
+    # 2026 国庆 10-01/02/05/06/07 为公告休市日, 10-08 才是交易日。
+    write_day(tmp_path, date(2026, 9, 30))
+    write_day(tmp_path, date(2026, 10, 9))
+    write_day(tmp_path, date(2026, 10, 12))
+    issues = data_integrity.scan_recent_integrity(
+        tmp_path, today=date(2026, 10, 13), lookback_days=10, deep=True,
+    )
+    assert [(i.day, i.kind) for i in issues] == [(date(2026, 10, 8), "unconfirmed")]
+    candidates = data_integrity._candidate_days(date(2026, 10, 9), 10)
+    assert date(2026, 10, 1) not in candidates and date(2026, 10, 8) in candidates
+
+
 def test_manual_scan_can_confirm_trading_day_from_another_asset(tmp_path, monkeypatch):
     monkeypatch.setattr(data_integrity, "_trading_calendar", lambda: None)
     write_day(tmp_path, date(2026, 10, 27))

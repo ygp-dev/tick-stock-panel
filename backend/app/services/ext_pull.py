@@ -719,9 +719,11 @@ async def backfill_history(
     data_dir,
     start: date,
     end: date,
+    on_progress=None,
 ) -> dict:
+    """on_progress(done, total, day_iso) 每处理一个交易日前上报(异步任务心跳/取消点)。"""
     async with _pull_client_scope():
-        return await _backfill_history(config, data_dir, start, end)
+        return await _backfill_history(config, data_dir, start, end, on_progress=on_progress)
 
 
 async def _backfill_history(
@@ -729,6 +731,7 @@ async def _backfill_history(
     data_dir,
     start: date,
     end: date,
+    on_progress=None,
 ) -> dict:
     """按本地交易日逐日回补 timeseries 历史分区 (幂等, 已有分区跳过)。
 
@@ -759,6 +762,10 @@ async def _backfill_history(
     failed: list[dict] = []
     consecutive_429 = 0  # 连续限流天数 (重试成功即清零); 达到阈值中止本次回补
     for i, d in enumerate(days):
+        # 异步任务心跳 + 协作式取消点(job_store.progress 被取消时抛
+        # JobCancelledError, 继承 BaseException, 不会被下方异常隔离吞掉)
+        if on_progress:
+            on_progress(i, len(days), d.isoformat())
         part = _day_partition(data_dir, config.id, d)
         if part.exists():
             skipped += 1

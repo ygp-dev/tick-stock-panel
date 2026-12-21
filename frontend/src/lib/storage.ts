@@ -54,6 +54,16 @@ export interface DefaultStrategyBasicFilter {
   boards: string[]
   // ── 选后审过滤 (策略层 params, 默认全部关闭; 「默认基础参数」弹窗可同步到全部策略) ──
   post_macd_enabled: boolean
+  /** 第1条选后审「量价均线形态+MACD刚金叉」的阈值参数 (均属策略层 params) */
+  post_volume_window_days: number | null
+  post_red_volume_ratio: number | null
+  post_consec_yang_min: number | null
+  /** 连续上升阳线最多根数 (超过视为不强; 默认 3, 只认 2~3 根) */
+  post_consec_yang_max: number | null
+  post_near_bias_max: number | null
+  post_ma25_far_ratio: number | null
+  post_ma25_ma120_band: number | null
+  post_macd_fresh_days: number | null
   post_quarter_low_enabled: boolean
   post_quarter_low_max: number | null
   post_daily_low_enabled: boolean
@@ -65,10 +75,9 @@ export interface DefaultStrategyBasicFilter {
   post_interval_gain_enabled: boolean
   post_interval_gain_max: number | null
   post_interval_days: number | null
-  post_turnover_enabled: boolean
-  post_turnover_min: number | null
-  post_turnover_max: number | null
+  /** 主力净流入 > 0 (近似外盘>内盘; 依赖资金流数据覆盖) */
   post_main_inflow_positive: boolean
+  /** 信号次日收阳且收盘 >= 信号日收盘价 */
   post_stand_firm: boolean
 }
 
@@ -247,4 +256,14 @@ export const storage = {
   dataCardVisible: kv<Record<string, boolean>>('data-card-visible'),
   /** 数据页画像卡片顺序 (卡片key 数组, 长度=卡片总数) */
   dataCardOrder: kv<string[]>('data-card-order'),
+
+  /** 从选股页带入 AI 精选的标的集合 (筛选后结果); null=全量策略候选 */
+  aiPickScope: kv<{
+    symbols: string[]
+    as_of: string
+    label: string
+    saved_at: string
+    /** auto=筛选生效时自动带入; manual=显式点「送 AI 精选」, 不被自动同步覆盖 */
+    origin?: 'auto' | 'manual'
+  } | null>('ai-pick-scope'),
 } as const

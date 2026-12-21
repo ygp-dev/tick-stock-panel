@@ -22,6 +22,7 @@ vi.mock('@/lib/api', async importOriginal => {
   const original = await importOriginal<typeof import('@/lib/api')>()
   return { ...original, api: { ...original.api,
     screenerTradingDates: vi.fn(), screenerStrategies: vi.fn(), screenerCachedSummary: vi.fn(), screenerCachedResult: vi.fn(), screenerCached: vi.fn(),
+    screenerTopicGroups: vi.fn(),
     screenerRunPreset: vi.fn(), screenerRunAll: vi.fn(), klineDailyBatch: vi.fn(),
     screenerColumnProfiles: vi.fn(), screenerResultExt: vi.fn(),
     strategyGet: vi.fn(async (id: string) => ({
@@ -138,6 +139,7 @@ beforeEach(() => {
     as_of: day, strategy: 'daily', total: 1, rows: [{ symbol: '000001.SZ', score: 1 }], elapsed_ms: 0,
   }, strategy_ids_by_symbol: {}, today_ever_rows: null } as any)
   vi.mocked(api.screenerRunPreset).mockRejectedValue(new Error(errorMessage))
+  vi.mocked(api.screenerTopicGroups).mockResolvedValue({ version: 1, topics: [] } as any)
 })
 
 afterEach(async () => {
@@ -191,6 +193,13 @@ it('requests only the selected columns on the first run and does not reload prof
     revision: '1', columns: [ext('daily')], bindings: { minute: 'auction' },
     profiles: [{ id: 'auction', name: '竞价专用', columns: [ext('bid')] }],
   })
+  vi.mocked(api.screenerCachedResult).mockResolvedValue({
+    result: {
+      as_of: day, strategy: 'daily', total: 1, elapsed_ms: 0,
+      rows: [{ symbol: '000001.SZ', score: 1, rank__daily: 1 }],
+    },
+    strategy_ids_by_symbol: {}, today_ever_rows: null,
+  } as any)
   vi.mocked(api.screenerRunPreset).mockResolvedValueOnce({
     strategy: 'minute', as_of: day, total: 1, elapsed_ms: 0, rows: [{ symbol: 'A', rank__bid: 1 }],
   })
@@ -841,4 +850,171 @@ it('loads referenced ext_columns automatically and filters strategy rows via con
 
   // 仅保留人气排名 < 100 的 300750.SZ (260 与 null 均被排除)
   expect(host.querySelector('output')?.textContent).toBe('300750.SZ  ')
+})
+
+it('keeps the filter panel and expanded topics mounted while a topic selection reloads ext columns in all view', async () => {
+  localStorage.setItem('screener_topics_seeded', 'true')
+  vi.mocked(api.screenerTopicGroups).mockResolvedValue({
+    version: 1,
+    topics: [
+      { id: 'chip', label: '芯片', tokens: [{ field: 'concept', name: '芯片概念' }] },
+      { id: 'semi', label: '半导体行业', tokens: [{ field: 'industry', name: '半导体' }] },
+    ],
+  } as any)
+  const daily = { as_of: day, strategy: 'daily', total: 1, elapsed_ms: 0 }
+  const result = () => ({
+    ...daily,
+    rows: [{ symbol: '000001.SZ', score: 1, ext_gn_ths__所属概念: '芯片概念', ext_hy_ths__所属同花顺行业: '半导体-数字芯片设计' }],
+  })
+  vi.mocked(api.screenerCachedResult).mockResolvedValue({
+    result: result(), strategy_ids_by_symbol: {}, today_ever_rows: null, updated_at: null,
+  } as any)
+  vi.mocked(api.screenerCached).mockResolvedValue({
+    as_of: day, results: { daily: result() }, today_ever_matched: null, today_ever_rows: null, updated_at: null,
+  } as any)
+
+  await render()
+  const allButton = host.querySelector<HTMLButtonElement>('button[title="显示全部策略个股"]')!
+  await act(async () => allButton.click())
+  await tick()
+
+  // 打开条件过滤并展开题材
+  const filterBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('条件过滤'))!
+  await act(async () => filterBtn.click())
+  await tick()
+  const topicToggle = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('题材'))!
+  await act(async () => topicToggle.click())
+  await tick()
+  expect([...host.querySelectorAll('button')].some(el => el.textContent?.trim() === '芯片')).toBe(true)
+
+  // 勾选题材会新增概念扩展列 → 触发全量结果按新 extColumns 重新拉取 (模拟请求挂起中)
+  vi.mocked(api.screenerCached).mockImplementationOnce(() => new Promise(() => {}))
+  const chipBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.trim() === '芯片')!
+  await act(async () => chipBtn.click())
+  await tick()
+
+  // 结果区与已展开的题材区保持挂载, 而不是整块卸载、题材回到折叠状态
+  expect([...host.querySelectorAll('button')].some(el => el.textContent?.trim() === '半导体行业')).toBe(true)
+  expect(host.querySelector('output')?.textContent).toContain('000001.SZ')
+})
+
+it('projects topic ext columns for a cached detail result instead of filtering every row out', async () => {
+  localStorage.setItem('screener_topics_seeded', 'true')
+  localStorage.setItem('screener_condition_filter', JSON.stringify({
+    boards: [], excludeST: false, topics: ['chip'], conditions: [],
+  }))
+  vi.mocked(api.screenerTopicGroups).mockResolvedValue({
+    version: 1,
+    topics: [{ id: 'chip', label: '芯片', tokens: [{ field: 'concept', name: '芯片概念' }] }],
+  } as any)
+  // 缓存明细行尚未带题材扩展列（旧列缓存/列集合变化）
+  vi.mocked(api.screenerCachedResult).mockResolvedValue({
+    result: { as_of: day, strategy: 'daily', total: 1, elapsed_ms: 0, rows: [{ symbol: '000001.SZ', score: 1 }] },
+    strategy_ids_by_symbol: {}, today_ever_rows: null, updated_at: null,
+  } as any)
+  vi.mocked(api.screenerResultExt).mockResolvedValue({
+    values: { '000001.SZ': { ext_gn_ths__所属概念: '芯片概念' } },
+  })
+
+  await render()
+  await clickCard('日线策略')
+  await tick()
+
+  expect(api.screenerResultExt).toHaveBeenCalledWith(['000001.SZ'], day, 'ext_gn_ths.所属概念')
+  expect(host.querySelector('output')?.textContent).toContain('000001.SZ')
+  expect(host.textContent).not.toContain('过滤后无命中')
+  expect(host.textContent).not.toContain('过滤所需扩展字段缺失')
+})
+
+it('reports missing filter ext columns instead of 过滤后无命中 when projection fails', async () => {
+  localStorage.setItem('screener_topics_seeded', 'true')
+  localStorage.setItem('screener_condition_filter', JSON.stringify({
+    boards: [], excludeST: false, topics: ['chip'], conditions: [],
+  }))
+  vi.mocked(api.screenerTopicGroups).mockResolvedValue({
+    version: 1,
+    topics: [{ id: 'chip', label: '芯片', tokens: [{ field: 'concept', name: '芯片概念' }] }],
+  } as any)
+  vi.mocked(api.screenerCachedResult).mockResolvedValue({
+    result: { as_of: day, strategy: 'daily', total: 1, elapsed_ms: 0, rows: [{ symbol: '000001.SZ', score: 1 }] },
+    strategy_ids_by_symbol: {}, today_ever_rows: null, updated_at: null,
+  } as any)
+  vi.mocked(api.screenerResultExt).mockRejectedValue(new Error('offline'))
+
+  await render()
+  await clickCard('日线策略')
+  await tick()
+
+  expect(host.textContent).toContain('过滤所需扩展字段缺失')
+  expect(host.textContent).not.toContain('过滤后无命中')
+})
+
+it('projects missing topic ext columns for the all-strategies view instead of filtering every row out', async () => {
+  localStorage.setItem('screener_topics_seeded', 'true')
+  localStorage.setItem('screener_condition_filter', JSON.stringify({
+    boards: [], excludeST: false, topics: ['chip'], conditions: [],
+  }))
+  vi.mocked(api.screenerTopicGroups).mockResolvedValue({
+    version: 1,
+    topics: [{ id: 'chip', label: '芯片', tokens: [{ field: 'concept', name: '芯片概念' }] }],
+  } as any)
+  // 「全部」缓存行缺少题材扩展列（请求参数变更前/旧缓存）
+  vi.mocked(api.screenerCached).mockResolvedValue({
+    as_of: day,
+    results: { daily: { as_of: day, strategy: 'daily', total: 1, elapsed_ms: 0, rows: [{ symbol: '000001.SZ', score: 1 }] } },
+    today_ever_matched: null, today_ever_rows: null, updated_at: null,
+  } as any)
+  vi.mocked(api.screenerResultExt).mockResolvedValue({
+    values: { '000001.SZ': { ext_gn_ths__所属概念: '芯片概念' } },
+  })
+
+  await render()
+  const allButton = host.querySelector<HTMLButtonElement>('button[title="显示全部策略个股"]')!
+  await act(async () => allButton.click())
+  await tick()
+  await tick()
+
+  expect(api.screenerResultExt).toHaveBeenCalledWith(['000001.SZ'], day, 'ext_gn_ths.所属概念')
+  expect(host.querySelector('output')?.textContent).toContain('000001.SZ')
+  expect(host.textContent).not.toContain('过滤后无命中')
+  expect(host.textContent).not.toContain('过滤所需扩展字段缺失')
+})
+
+it('hands the filtered rows to AI pick with the trading date', async () => {
+  localStorage.setItem('screener_topics_seeded', 'true')
+  localStorage.setItem('screener_condition_filter', JSON.stringify({
+    boards: [], excludeST: false, topics: ['chip'], conditions: [],
+  }))
+  vi.mocked(api.screenerTopicGroups).mockResolvedValue({
+    version: 1,
+    topics: [{ id: 'chip', label: '芯片', tokens: [{ field: 'concept', name: '芯片概念' }] }],
+  } as any)
+  vi.mocked(api.screenerCachedResult).mockResolvedValue({
+    result: {
+      as_of: day, strategy: 'daily', total: 2, elapsed_ms: 0,
+      rows: [
+        { symbol: '000001.SZ', score: 1, ext_gn_ths__所属概念: '芯片概念' },
+        { symbol: '600000.SH', score: 2, ext_gn_ths__所属概念: '银行' },
+      ],
+    },
+    strategy_ids_by_symbol: {}, today_ever_rows: null,
+  } as any)
+
+  await render()
+  await clickCard('日线策略')
+  await tick()
+  const autoScope = JSON.parse(localStorage.getItem('ai-pick-scope') || 'null')
+  expect(autoScope?.origin).toBe('auto')
+  expect(autoScope?.symbols).toEqual(['000001.SZ'])
+
+  const button = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('送 AI 精选'))
+  expect(button).toBeTruthy()
+  await act(async () => button!.click())
+
+  const scope = JSON.parse(localStorage.getItem('ai-pick-scope') || 'null')
+  expect(scope).toBeTruthy()
+  expect(scope.as_of).toBe(day)
+  expect(scope.symbols).toEqual(['000001.SZ'])
+  expect(scope.label).toContain('选股筛选')
+  expect(scope.origin).toBe('manual')
 })

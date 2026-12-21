@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { ScanSearch, Clock, TrendingUp, Star, Filter, Layers, Network, Sparkles, RefreshCw, Settings2, Store, RotateCcw, X, SlidersHorizontal, ChevronLeft, ChevronRight, ChevronLast } from 'lucide-react'
@@ -48,7 +49,7 @@ import { cn } from '@/lib/cn'
 import { StrategyBuilderDialog } from '@/components/screener/StrategyBuilderDialog'
 import { StrategyStoreDialog } from '@/components/screener/StrategyStoreDialog'
 import { CompositeStrategyDialog } from '@/components/screener/CompositeStrategyDialog'
-import { useResultExt, type ProjectedResult } from '@/components/screener/useResultExt'
+import { presentExtTokens, useResultExt, type ProjectedResult } from '@/components/screener/useResultExt'
 import { useTableSort } from '@/components/stock-table/useTableSort'
 import { resolveCandleConfig } from '@/lib/list-columns'
 import { useAuctionConfig, useAuctionSeries } from '@/lib/intraday-auction'
@@ -93,6 +94,7 @@ function TradingDayArrow({ direction, date, onChange }: {
 }
 
 export function Screener() {
+  const navigate = useNavigate()
   const [assetType, setAssetType] = useState<'stock' | 'etf'>('stock')
   // 周期显示筛选: 全部 / 日线 / 分钟 — 只过滤卡片显示, 不影响池和执行;
   // 执行按每个策略自己声明的 timeframes 路由 (日线走盘后缓存, 分钟走本地分钟K分区)
@@ -300,7 +302,9 @@ export function Screener() {
     queryFn: () => api.screenerCached(extColumnsParam || undefined, includeCandleEvents, asOf),
     meta: { historicalScreener: historical },
     enabled: !profiles.isPending && assetType === 'stock' && tfFilter !== '1m' && showAll && !!asOf,
-    placeholderData: (prev, prevQuery) => prevQuery?.queryKey[2] === asOf && prevQuery.queryKey[3] === extColumnsParam ? prev : undefined,
+    // 切换过滤条件会改变 extColumnsParam; 保持上一份结果挂载, 避免整块结果区
+    // (含条件过滤面板) 在补拉期间被卸载, 导致已展开的题材等 UI 状态被重置。
+    placeholderData: (prev, prevQuery) => prevQuery?.queryKey[2] === asOf ? prev : undefined,
     refetchInterval: historical ? false : resultPollInterval,
   })
 
@@ -311,10 +315,19 @@ export function Screener() {
     queryFn: async () => {
       const id = activeStrategy!
       const cached = await api.screenerCachedResult(id, extColumnsParam || undefined, includeCandleEvents, asOf)
-      if (cached.result?.as_of === asOf) return { ...cached, result: { ...cached.result, requestedExt: extColumnsParam } }
+      if (cached.result?.as_of === asOf) {
+        const rows = cached.result.rows ?? []
+        return { ...cached, result: { ...cached.result, requestedExt: presentExtTokens(rows, extColumnsParam) } }
+      }
       // 摘要与明细之间，另一轮批算可能已将磁盘缓存切换到其他交易日。
       const computed = await api.screenerRunPreset(id, undefined, asOf, extColumnsParam || undefined, 'stock', '1d', true)
-      return { ...cached, result: { ...resultForDate(computed, asOf), requestedExt: extColumnsParam }, today_ever_rows: null, strategy_ids_by_symbol: {} }
+      const computedResult = resultForDate(computed, asOf)
+      return {
+        ...cached,
+        result: { ...computedResult, requestedExt: presentExtTokens(computedResult.rows ?? [], extColumnsParam) },
+        today_ever_rows: null,
+        strategy_ids_by_symbol: {},
+      }
     },
     meta: { historicalScreener: historical },
     enabled: !profiles.isPending && hasCachedDetail,
@@ -323,7 +336,7 @@ export function Screener() {
     refetchInterval: historical ? false : resultPollInterval,
   })
 
-  const { result, projection } = useResultExt(selectedResult, assetType, extColumnsParam, hasCachedDetail)
+  const { result, projection } = useResultExt(selectedResult, assetType, extColumnsParam)
   const filteredRows = useMemo(
     () => (result ? applyFilter(result.rows, filter, extTables, topicGroups) : []),
     [result, filter, extTables, topicGroups],
@@ -678,6 +691,19 @@ export function Screener() {
     return merged
   }, [effectiveResults])
 
+  // 全部模式同样支持题材扩展列补齐: 若合并结果缺少当前过滤/题材所需列，
+  // 走轻量 result-ext 投影而不是直接把所有行滤空。
+  const allResultBase = useMemo<ProjectedResult | null>(() => {
+    if (!effectiveResults) return null
+    return {
+      strategy: 'all', as_of: asOf, total: allRows.length, elapsed_ms: 0,
+      rows: allRows, requestedExt: presentExtTokens(allRows, extColumnsParam),
+    }
+  }, [effectiveResults, allRows, asOf, extColumnsParam])
+  const { result: projectedAllResult, projection: allProjection } =
+    useResultExt(allResultBase, assetType, extColumnsParam)
+  const projectedAllRows = useMemo(() => projectedAllResult?.rows ?? [], [projectedAllResult])
+
   // 计算当前策略的失效行: 今日曾命中但当前已不命中。
   const expiredRows = useMemo(() => {
     const everRows = singleCachedQuery.data?.today_ever_rows
@@ -697,7 +723,7 @@ export function Screener() {
   // 当前显示的行数据 (全部模式 或 单策略模式) + 失效行
   const displayRows = useMemo(() => {
     let rows = showAll
-      ? applyFilter(allRows, filter, extTables, topicGroups)
+      ? applyFilter(projectedAllRows, filter, extTables, topicGroups)
       : filteredRows
     // 排序：用户点了表头则按该列，否则沿用后端顺序
     if (sort) rows = sortRows(rows, columns)
@@ -713,7 +739,7 @@ export function Screener() {
       }
     }
     return mainRows
-  }, [showAll, allRows, filteredRows, filter, extTables, topicGroups, activeStrategy, strategyLimits, expiredRows, sort, sortRows, columns])
+  }, [showAll, projectedAllRows, filteredRows, filter, extTables, topicGroups, activeStrategy, strategyLimits, expiredRows, sort, sortRows, columns])
 
   // 批量日k数据 (仅当蜡烛图可见时加载，省请求)
   const dailyKSymbols = useMemo(
@@ -911,7 +937,8 @@ export function Screener() {
       }
       const requestedExt = fieldsFor(resolve(id).columns)
       const data = await api.screenerRunPreset(id, undefined, date, requestedExt || undefined, assetType, tf, ensure)
-      return { ...resultForDate(data, date), requestedExt }
+      const computed = resultForDate(data, date)
+      return { ...computed, requestedExt: presentExtTokens(computed.rows ?? [], requestedExt) }
     },
     onSuccess: (data, vars) => {
       // 同步更新卡片上的命中数
@@ -949,16 +976,75 @@ export function Screener() {
     run.mutate({ id: activeStrategy, date: asOf, assetType, timeframe: activeStrategyTimeframe, ensure: true })
   }, [showAll, activeStrategy, result, assetType, activeStrategyTimeframe, asOf, run, extSchema.isSuccess, filter, extTables, topicGroups, extColumnsParam])
 
-  const rawResultRows = showAll ? allRows : (result?.rows ?? [])
+  const rawResultRows = showAll ? projectedAllRows : (result?.rows ?? [])
   const readingSelection = run.isPending || singleCachedQuery.isFetching || summaryQuery.isFetching
     || profiles.isPending || runAll.isPending || (!!activeStrategy && pendingRunIds.has(activeStrategy))
   const extFilterPending = useMemo(
     () => hasPendingFilterExtData(rawResultRows, filter, extTables, topicGroups)
-      && (showAll ? fullCachedQuery.isFetching : (singleCachedQuery.isFetching || run.isPending || projection.isFetching)),
-    [rawResultRows, filter, extTables, topicGroups, showAll, fullCachedQuery.isFetching, singleCachedQuery.isFetching, run.isPending, projection.isFetching],
+      && (showAll
+        ? (fullCachedQuery.isFetching || allProjection.isFetching)
+        : (singleCachedQuery.isFetching || run.isPending || projection.isFetching)),
+    [rawResultRows, filter, extTables, topicGroups, showAll, fullCachedQuery.isFetching, allProjection.isFetching, singleCachedQuery.isFetching, run.isPending, projection.isFetching],
+  )
+  // 拉取已结束但结果行仍缺题材/条件所需的扩展列（如投影失败、扩展数据源未就绪）:
+  // 此时不能误报成“过滤后无命中”。
+  const filterExtMissingSettled = useMemo(
+    () => !extFilterPending && hasPendingFilterExtData(rawResultRows, filter, extTables, topicGroups),
+    [extFilterPending, rawResultRows, filter, extTables, topicGroups],
   )
   const isFilterActive = useMemo(() => filterActive(filter, extTables), [filter, extTables])
   const activeFilterCount = useMemo(() => countActiveFilters(filter, extTables), [filter, extTables])
+
+  // 筛选已生效且数据就绪时, 自动把当前结果带到 AI 精选 (左侧菜单进入也能用)。
+  // 手动「送 AI 精选」用 origin=manual, 不会被这里覆盖。
+  const scopeReady = assetType === 'stock' && !!asOf && !readingSelection
+    && !extFilterPending && !filterExtMissingSettled
+  const aiPickAutoSymbols = useMemo(() => {
+    if (!scopeReady || !displayRows.length) return []
+    return [...new Set(
+      displayRows
+        .filter((row: any) => !row._expired)
+        .map((row: any) => String(row.symbol || ''))
+        .filter(Boolean),
+    )]
+  }, [scopeReady, displayRows])
+  useEffect(() => {
+    const current = storage.aiPickScope.get(null)
+    if (current?.origin === 'manual') return
+    if (!scopeReady) return
+    if (isFilterActive && aiPickAutoSymbols.length) {
+      storage.aiPickScope.set({
+        symbols: aiPickAutoSymbols,
+        as_of: asOf,
+        label: `选股筛选 ${aiPickAutoSymbols.length} 只`,
+        saved_at: new Date().toISOString(),
+        origin: 'auto',
+      })
+    } else if (current?.origin === 'auto' && (!isFilterActive || !aiPickAutoSymbols.length)) {
+      storage.aiPickScope.remove()
+    }
+  }, [scopeReady, isFilterActive, aiPickAutoSymbols, asOf])
+
+  // 把当前实际显示的标的 (已应用条件过滤/题材过滤, 排除仅用于提示的失效行) 交给 AI 精选。
+  const sendToAiPick = useCallback(() => {
+    const symbols = [...new Set(
+      displayRows
+        .filter((row: any) => !row._expired)
+        .map((row: any) => String(row.symbol || ''))
+        .filter(Boolean),
+    )]
+    if (!symbols.length) return
+    storage.aiPickScope.set({
+      symbols,
+      as_of: asOf,
+      label: isFilterActive
+        ? `选股筛选 ${symbols.length} 只`
+        : showAll ? `全部策略 ${symbols.length} 只` : `当前策略 ${symbols.length} 只`,
+      saved_at: new Date().toISOString(),
+      origin: 'manual',
+    })
+    navigate('/ai-pick')
+  }, [displayRows, asOf, isFilterActive, showAll, navigate])
 
   const handleRun = (s: ScreenerStrategy) => {
     if (!asOf || (run.isPending && run.variables.id === s.id && run.variables.date === asOf)) return
@@ -1480,6 +1566,18 @@ export function Screener() {
                       )}
                     </div>
                   )}
+                  {displayRows.length > 0 && assetType === 'stock' && (
+                    <button
+                      onClick={sendToAiPick}
+                      title="只对当前筛选后的标的做 AI 横截面排序"
+                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-btn
+                        border border-accent/40 bg-accent/10 text-accent text-xs font-medium
+                        hover:bg-accent/20 transition-colors duration-150 cursor-pointer"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      送 AI 精选
+                    </button>
+                  )}
                   {displayRows.length > 0 && (
                     <WatchlistAddMenu
                       onSelect={handleBatchAdd}
@@ -1537,14 +1635,21 @@ export function Screener() {
                 </div>
               </div>
 
-              {(projection.isError || (!showAll && result && result.requestedExt !== extColumnsParam && hasCachedDetail && singleCachedQuery.isError)) && (
+              {(projection.isError || allProjection.isError || (!showAll && result && result.requestedExt !== extColumnsParam && hasCachedDetail && singleCachedQuery.isError)) && (
                 <div role="alert" className="flex gap-2 text-xs text-warning">
                   扩展字段读取失败
-                  <button className="text-accent" onClick={() => projection.isError ? void projection.refetch() : void singleCachedQuery.refetch()}>重试</button>
+                  <button
+                    className="text-accent"
+                    onClick={() => {
+                      if (projection.isError) void projection.refetch()
+                      else if (allProjection.isError) void allProjection.refetch()
+                      else void singleCachedQuery.refetch()
+                    }}
+                  >重试</button>
                 </div>
               )}
-              {/* 条件过滤面板: 只要原始结果有数据就显示 (哪怕滤完后为空, 用户才能改条件) */}
-              {showFilter && (showAll ? allRows.length > 0 : !!result?.rows.length) && (
+              {/* 条件过滤面板: 与结果行数解耦, 避免重新拉取/空结果时被卸载导致展开状态丢失 */}
+              {showFilter && (
                 <FilterPanel
                   value={filter}
                   onChange={setFilter}
@@ -1563,12 +1668,21 @@ export function Screener() {
               ) : displayRows.length === 0 ? (
                 <EmptyState
                   icon={ScanSearch}
-                  title={extFilterPending ? '正在加载扩展字段…' : isFilterActive ? '过滤后无命中' : `${asOf} 无命中`}
-                  hint={extFilterPending
-                    ? '正在按当前过滤条件拉取扩展数据，请稍候。'
-                    : isFilterActive
-                      ? '当前条件过滤过严或所选扩展字段缺失数据，试试调整、暂停或清空条件。'
-                      : '该交易日没有符合当前策略条件的标的。'}
+                  title={
+                    extFilterPending ? '正在加载扩展字段…'
+                      : filterExtMissingSettled ? '过滤所需扩展字段缺失'
+                        : isFilterActive ? '过滤后无命中'
+                          : `${asOf} 无命中`
+                  }
+                  hint={
+                    extFilterPending
+                      ? '正在按当前过滤条件拉取扩展数据，请稍候。'
+                      : filterExtMissingSettled
+                        ? '结果行未返回题材/扩展列，可能是扩展字段读取失败或数据源未就绪，可点上方「重试」或清空题材后再试。'
+                        : isFilterActive
+                          ? '当前条件过滤过严或所选扩展字段缺失数据，试试调整、暂停或清空条件。'
+                          : '该交易日没有符合当前策略条件的标的。'
+                  }
                 />
               ) : (
                 <>

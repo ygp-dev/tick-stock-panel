@@ -257,6 +257,45 @@ describe('FilterPanel UI', () => {
     expect(document.body.textContent).toContain('扩展概念')
     expect(document.body.textContent).not.toContain('市场择时')
   })
+
+  it('selects all available topics (excluding unavailable) and clears them, keeping the topics section expanded', async () => {
+    const groups: TopicGroup[] = [
+      { id: 'chip', label: '芯片', tokens: [{ field: 'concept', name: '芯片概念' }] },
+      { id: 'semi', label: '半导体行业', tokens: [{ field: 'industry', name: '半导体' }] },
+      { id: 'gone', label: '已下架', available: false, tokens: [] },
+    ]
+    let latest: ScreenerFilter = defaultFilter
+    function Harness() {
+      const [val, setVal] = useState<ScreenerFilter>({ ...defaultFilter, boards: [], topics: [], conditions: [] })
+      latest = val
+      return (
+        <FilterPanel
+          value={val}
+          onChange={setVal}
+          onClose={() => {}}
+          onReset={() => setVal({ ...defaultFilter, boards: [], conditions: [] })}
+          extTables={EXT_TABLES}
+          topicGroups={groups}
+        />
+      )
+    }
+
+    await act(async () => root.render(<Harness />))
+    const topicToggle = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('题材'))!
+    await act(async () => topicToggle.click())
+
+    const selectAll = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('全选题材'))!
+    await act(async () => selectAll.click())
+    expect(latest.topics).toEqual(['chip', 'semi'])
+
+    // 已全选: 不再显示全选按钮; 题材区仍保持展开 (两个可选题材芯片都在)
+    expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('全选题材'))).toBe(false)
+    expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === '半导体行业')).toBe(true)
+
+    const clear = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('清空题材'))!
+    await act(async () => clear.click())
+    expect(latest.topics).toEqual([])
+  })
 })
 
 describe('ScreenerFilter topic filtering (OR within topics, AND with other filters)', () => {
@@ -337,5 +376,22 @@ describe('topic default selection (seed all available once)', () => {
 
   it('does not seed when no topic is available', () => {
     expect(defaultTopicSelection([GROUPS[2]], false)).toBeNull()
+  })
+})
+
+describe('topic filter before the topic list is ready', () => {
+  it('requests both topic ext columns when selected topics cannot be resolved yet', () => {
+    const f = makeFilter([], { topics: ['chip'] })
+    expect(mergeExtColumnsParam('', f, undefined, undefined, [])).toBe('ext_gn_ths.所属概念,ext_hy_ths.所属同花顺行业')
+    expect(mergeExtColumnsParam('', f, undefined, undefined, undefined)).toBe('ext_gn_ths.所属概念,ext_hy_ths.所属同花顺行业')
+  })
+
+  it('treats missing topic columns as pending instead of filtering rows to zero', () => {
+    const f = makeFilter([], { topics: ['chip'] })
+    expect(hasPendingFilterExtData([{ symbol: '000001.SZ' }], f, undefined, [])).toBe(true)
+    expect(hasPendingFilterExtData([{ symbol: '000001.SZ', ext_gn_ths__所属概念: '芯片概念' }], f, undefined, [])).toBe(true)
+    expect(hasPendingFilterExtData([{
+      symbol: '000001.SZ', ext_gn_ths__所属概念: '芯片概念', ext_hy_ths__所属同花顺行业: '半导体-数字芯片设计',
+    }], f, undefined, [])).toBe(false)
   })
 })

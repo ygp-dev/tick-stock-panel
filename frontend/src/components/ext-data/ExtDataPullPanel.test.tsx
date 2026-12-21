@@ -3,15 +3,25 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, type ExtDataConfig } from '@/lib/api'
+import { api, type ExtDataConfig, type PipelineJob } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { ExtDataPullPanel } from './ExtDataPullPanel'
 import { formatIntervalSummary } from './dialogShared'
 
 vi.mock('@/lib/api', () => ({ api: {
-  extDataPullRun: vi.fn(), extDataPullConfig: vi.fn(), extDataApiKey: vi.fn(),
+  extDataPullRunAsync: vi.fn(), pipelineJob: vi.fn(), pipelineJobCancel: vi.fn(),
+  extDataPullConfig: vi.fn(), extDataApiKey: vi.fn(),
   extDataApiKeySet: vi.fn(), extDataPullTest: vi.fn(),
 } }))
+
+/** /async 拉取返回 job_id 后由 useAsyncSyncJob 轮询此终态 job。 */
+function jobWith(result: Record<string, unknown>): PipelineJob {
+  return {
+    id: 'job1', status: 'succeeded', stage: 'done', progress: 100, stage_pct: 0,
+    log: [], started_at: null, finished_at: null, duration_s: 1,
+    result: result as any, error: null,
+  }
+}
 
 const config: ExtDataConfig = {
   id: 'sparse', label: '稀疏数据', mode: 'timeseries', fields: [],
@@ -57,11 +67,14 @@ async function run(onSaved = vi.fn()) {
   </QueryClientProvider>))
   const button = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('立即执行'))!
   await act(async () => button.click())
+  // /async 契约: launch 返回 job_id 后由 useAsyncSyncJob 轮询终态 job, 需让微任务/轮询落地
+  await act(async () => { await new Promise(r => setTimeout(r, 20)) })
   return onSaved
 }
 
 it('refreshes cached empty auction series, schemas and list values after a successful pull', async () => {
-  vi.mocked(api.extDataPullRun).mockResolvedValue({ status: 'ok', rows: 601, date: '2026-11-06' })
+  vi.mocked(api.extDataPullRunAsync).mockResolvedValue({ job_id: 'job1' })
+  vi.mocked(api.pipelineJob).mockResolvedValue(jobWith({ status: 'ok', rows: 601, date: '2026-11-06' }))
   const onSaved = await run()
 
   expect(onSaved).toHaveBeenCalledOnce()
@@ -75,7 +88,7 @@ it('refreshes cached empty auction series, schemas and list values after a succe
 })
 
 it('keeps cached data intact when pulling fails', async () => {
-  vi.mocked(api.extDataPullRun).mockRejectedValue(new Error('拉取失败'))
+  vi.mocked(api.extDataPullRunAsync).mockRejectedValue(new Error('拉取失败'))
   const onSaved = await run()
 
   expect(host.textContent).toContain('拉取失败')
@@ -151,9 +164,10 @@ it('tests a configured collector with no URL', async () => {
 })
 
 it('reports an existing archive as a skip instead of zero-row success', async () => {
-  vi.mocked(api.extDataPullRun).mockResolvedValue({
+  vi.mocked(api.extDataPullRunAsync).mockResolvedValue({ job_id: 'job1' })
+  vi.mocked(api.pipelineJob).mockResolvedValue(jobWith({
     status: 'skipped', rows: 0, date: '2026-12-07', message: '通达信竞价归档已入库',
-  })
+  }))
   await run()
   expect(host.textContent).toContain('本次跳过')
   expect(host.textContent).toContain('通达信竞价归档已入库')

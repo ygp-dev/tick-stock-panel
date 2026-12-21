@@ -251,6 +251,11 @@ def sync_daily_batch(symbols: list[str],
             logger.warning("batch fetch failed for %d symbols (chunk %d/%d): %s",
                            len(chunk), i + 1, len(chunks), e)
             failed_syms.extend(chunk)
+            if on_chunk_done:
+                # 非超时类异常(SSL 握手失败/连接重置等)同样要推进心跳:
+                # 否则进度冻结会被 reap_stale 按「进度停滞」误杀, 且协作取消
+                # 没有检查点, 拉取线程会变成继续写盘的僵尸线程。
+                on_chunk_done(i + 1, len(chunks))
             continue
 
         # False 直转: timestamp(UTC 毫秒) → 北京墙钟 datetime 列,

@@ -296,7 +296,8 @@ async def _bootstrap_market_and_schedulers(
     pull_scheduler.refresh(store.data_dir)
     app.state.pull_scheduler = pull_scheduler
 
-    # 财务数据: 每周自动同步一次 (启动后 60s 首跑), 手动同步接口仍保留。
+    # 财务数据: 每日盘后 16:00 后自动同步一轮 (五张表: metrics / income /
+    # balance_sheet / cash_flow / shares; 每表 20h 幂等窗口), 手动同步接口仍保留。
     # 主源 (fuyao/TickFlow, 需 Expert 套餐) 决定标的与期数; 东财 F10 补充通道
     # 补主源缺失的列 (扣非净利润、扣非同比、经营现金流净额)。不自动跑会导致
     # 财报季新披露期不落库, 选股与 AI 精选长期消费旧财务快照且不报错。
@@ -312,6 +313,14 @@ async def _bootstrap_market_and_schedulers(
     capital_flow_scheduler.start(store.data_dir)
     app.state.capital_flow_scheduler = capital_flow_scheduler
 
+    # 东财研报评级: 启动后台补近 90 天研报, 之后每 6 小时增量补最近 3 天。
+    # reportapi 按日聚合查询, 单日全市场 < 50 篇, 采集极轻量; 供选后审第9条
+    # 「机构观点/评级」使用时点因子 (publish_date T+1 生效)。
+    from app.services.rating_sync import rating_scheduler
+
+    rating_scheduler.start(store.data_dir)
+    app.state.rating_scheduler = rating_scheduler
+
     # 限售股解禁日历: 每日 15:40 自动同步 (启动后若超过 20h 未同步先补跑一次)。
     # 解禁日是事前公告的确定日程, 需要同时覆盖历史与未来, 否则「后一个月内解禁」
     # 会在新公告披露后漏判。数据落在 data/events/share_unlock, 由事件因子消费。
@@ -319,6 +328,18 @@ async def _bootstrap_market_and_schedulers(
 
     share_unlock_scheduler.start(store.data_dir)
     app.state.share_unlock_scheduler = share_unlock_scheduler
+
+    # F10 风险事件与减持计划: 每日收盘后增量同步最近窗口 (距上次成功不足 20h 跳过),
+    # 选后审「机会风险」与基础过滤的事件因子都依赖它们, 不能只靠手动触发。
+    from app.services.f10_risk_sync import f10_risk_scheduler
+
+    f10_risk_scheduler.start(store.data_dir)
+    app.state.f10_risk_scheduler = f10_risk_scheduler
+
+    from app.services.reduce_plan_sync import reduce_plan_scheduler
+
+    reduce_plan_scheduler.start(store.data_dir)
+    app.state.reduce_plan_scheduler = reduce_plan_scheduler
 
     # 自愈看门狗: 探测 polars 闸与写锁, 僵死时退出交由 supervisor 拉起
     from app.watchdog import start_watchdog
@@ -528,6 +549,15 @@ async def _shutdown_runtime(
     sus = getattr(app.state, "share_unlock_scheduler", None)
     if sus:
         sus.stop()
+    fsched = getattr(app.state, "f10_risk_scheduler", None)
+    if fsched:
+        fsched.stop()
+    rpsched = getattr(app.state, "reduce_plan_scheduler", None)
+    if rpsched:
+        rpsched.stop()
+    rsched = getattr(app.state, "rating_scheduler", None)
+    if rsched:
+        rsched.stop()
     qs = getattr(app.state, "quote_service", None)
     if qs:
         qs.stop()
@@ -546,6 +576,38 @@ async def _shutdown_runtime(
     log.info("shutdown")
 
 
+def _start_coverage_prewarm(store, log: logging.Logger) -> None:
+    """阶段 1 后启动: 与 DuckDB 视图注册并行预热资金流覆盖率缓存。
+
+    冷算要扫 1000+ 个 parquet 分区 (~13s), 若放到 startup 末尾, 首个
+    /api/capital-flow/status 会和预热线程抢锁并自己算一遍, 等于没预热。
+    """
+    import threading
+
+    def _prewarm() -> None:
+        try:
+            from app.services.capital_flow_sync import coverage_status
+
+            coverage_status(store.data_dir)
+            log.info("ui cache prewarm: capital-flow coverage done")
+        except Exception:  # noqa: BLE001
+            log.debug("ui cache prewarm: coverage skipped", exc_info=True)
+
+    threading.Thread(target=_prewarm, name="coverage-prewarm", daemon=True).start()
+
+
+def _warm_ext_pages_cache(app: FastAPI, store, log: logging.Logger) -> None:
+    """阶段 4 后同步预热扩展页面清单 (~2s), 保证服务就绪时首屏不吃 3s 超时。"""
+    try:
+        from app.extensions.packages import ExtensionPackageStore
+
+        running = dict(getattr(app.state, "managed_extension_versions", {}) or {})
+        ExtensionPackageStore(store.data_dir).runtime_pages(running)
+        log.info("ui cache prewarm: ext-pages done")
+    except Exception:  # noqa: BLE001
+        log.debug("ui cache prewarm: ext-pages skipped", exc_info=True)
+
+
 @asynccontextmanager
 async def run_application_lifespan(
     app: FastAPI,
@@ -561,6 +623,7 @@ async def run_application_lifespan(
         repository_cls=repository_cls,
         log=log,
     )
+    _start_coverage_prewarm(store, log)
     capset = _bootstrap_providers_and_extensions(app, store, repo, log=log)
     pull_scheduler = await _bootstrap_market_and_schedulers(
         app,
@@ -578,6 +641,7 @@ async def run_application_lifespan(
         seeded_signals,
         log=log,
     )
+    _warm_ext_pages_cache(app, store, log)
     try:
         yield
     finally:

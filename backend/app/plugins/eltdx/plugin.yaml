@@ -1,0 +1,25 @@
+# eltdx — 通达信在线行情协议数据源 (https://github.com/electkismet/eltdx)
+# 基于 eltdx 3.x (Rust 7709 引擎), 需安装 Python 依赖: pip install "eltdx>=3.3.8,<4"。
+# 仅通达信体系内多主站连接池/测速切换; 无扶摇/腾讯等跨厂商兜底。
+
+name: eltdx
+display_name: "eltdx 聚合源"
+runtime: python
+entry: app.plugins.eltdx.provider:EltdxProvider
+check: app.plugins.eltdx.provider:availability
+datasets: [daily, adj_factor, realtime, minute, depth5, full_minute]
+description: |
+  基于 **通达信 7709 在线行情协议** 的行情数据源（[eltdx](https://github.com/electkismet/eltdx) 3.x，Rust 引擎）。
+
+  - 覆盖 6 项能力：**日K（原始价）**、**除权因子**、**实时行情快照**、**分钟K（1m/5m/…）**、**五档盘口**、**全量分钟**。
+  - 财务数据不在本插件范围：仍由 fuyao / 东财 F10 提供。
+  - 多通达信主站连接池与 TCP 测速/故障切换由 eltdx 内部完成；**不含** 扶摇/腾讯等跨厂商兜底（TSP 契约禁止插件内部静默跨源回退，未覆盖能力应由能力路由另行选择）。
+  - eltdx 采用非商业研究许可（Non-Commercial Research License），请遵守其 LICENSE 与数据源使用条款。
+usage_notes:
+  - "实时快照：全市场约 5600 只，分 400 只/批并发拉取，一轮约 5~10 秒；建议轮询间隔 ≥ 15 秒"
+  - "日K / 分钟K：逐标的批量拉取，全市场一轮约 2~4 分钟；首次补历史或全市场修复较慢"
+  - "五档盘口：单次最多约 100 只，插件自动按 80 只分片"
+  - "全量分钟：非全市场单请求接口，全市场修复轮耗时数分钟；不建议盘中开启高频全量分钟刷新"
+install_hint: "请安装依赖 eltdx>=3.3.8: pip install \"eltdx>=3.3.8,<4\"（容器/uv 环境: uv pip install --python /app/.venv/bin/python \"eltdx>=3.3.8,<4\"）"
+homepage: "https://github.com/electkismet/eltdx"
+homepage_label: "eltdx GitHub"

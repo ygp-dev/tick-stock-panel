@@ -6,6 +6,7 @@ import { api, type ExtDataBackfillResult, type ExtDataConfig, type ExtPullAuth }
 import { toast } from '@/components/Toast'
 import { useDialogBackdrop } from '@/lib/useDialogBackdrop'
 import { invalidateExtDataQueries } from '@/lib/ext-data-cache'
+import { useAsyncSyncJob } from '@/lib/useAsyncSyncJob'
 import {
   SectionHead, INPUT_CLS, formatIntervalSummary,
   MIN_PULL_INTERVAL_SECONDS, MAX_PULL_INTERVAL_SECONDS, validatePullInterval,
@@ -65,21 +66,29 @@ export function ExtDataPullPanel({ config, onSaved }: {
   const [showConfig, setShowConfig] = useState(false)
   const [toggling, setToggling] = useState(false)
   const [optimistic, setOptimistic] = useState<boolean | null>(null)
-  const [running, setRunning] = useState(false)
   const [runResult, setRunResult] = useState<PullRunResult | null>(null)
   const [error, setError] = useState('')
   const handleSaved = () => {
     onSaved()
     void invalidateExtDataQueries(queryClient)
   }
+  // 单次拉取改为后台任务: launch 立即返回, 轮询进度, 终态从 job.result 取结果
+  const pullJob = useAsyncSyncJob({
+    onDone: (job) => {
+      handleSaved()
+      if (job.status === 'failed') { setError(job.error || '执行失败'); return }
+      const r = job.result
+      if (!r) return
+      setRunResult({
+        status: r.status ?? 'ok', rows: r.rows ?? 0, date: r.date ?? '',
+        message: r.message, partial_errors: r.partial_errors,
+      })
+      if (r.status === 'ok') toast(`拉取成功 · ${r.rows ?? 0} 行`, 'success')
+    },
+  })
+  const running = pullJob.isRunning || pullJob.launching
 
   const enabled = optimistic ?? (pull?.enabled ?? false)
-
-  // 有效超时 (5~300 归一): 按已保存配置计算, 与后端口径一致
-  const savedTimeout = pull?.timeout_seconds ?? 30
-  const effTimeoutSec = Number.isFinite(savedTimeout)
-    && savedTimeout >= 5 && savedTimeout <= 300
-    ? savedTimeout : 30
 
   const scheduleSummary = pull?.schedule_time
     ? `${
@@ -151,15 +160,9 @@ export function ExtDataPullPanel({ config, onSaved }: {
   }
 
   const handleRun = () => {
-    setRunning(true); setError(''); setRunResult(null)
-    api.extDataPullRun(config.id, effTimeoutSec)
-      .then(r => {
-        setRunResult(r)
-        handleSaved()
-        if (r.status === 'ok') toast(`拉取成功 · ${r.rows} 行`, 'success')
-      })
+    setError(''); setRunResult(null)
+    void pullJob.launch(() => api.extDataPullRunAsync(config.id))
       .catch(e => setError(e.message || '执行失败'))
-      .finally(() => setRunning(false))
   }
 
   return (
@@ -335,18 +338,49 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
 
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
-  const [running, setRunning] = useState(false)
   const [runResult, setRunResult] = useState<PullRunResult | null>(null)
   const [testResult, setTestResult] = useState<PullTestResult | null>(null)
   const [error, setError] = useState('')
+
+  // 单次拉取 / 历史回补都走后台任务: 不再按天数估算前端超时, 逐日进度从 job 轮询
+  const pullJob = useAsyncSyncJob({
+    onDone: (job) => {
+      onSaved()
+      if (job.status === 'failed') { setError(job.error || '执行失败'); return }
+      const r = job.result
+      if (!r) return
+      setRunResult({
+        status: r.status ?? 'ok', rows: r.rows ?? 0, date: r.date ?? '',
+        message: r.message, partial_errors: r.partial_errors,
+      })
+      if (r.status === 'ok') toast(`拉取成功 · ${r.rows ?? 0} 行`, 'success')
+    },
+  })
+  const running = pullJob.isRunning || pullJob.launching
 
   // 历史回补 (仅 timeseries + 接口支持按日查询)
   const today = new Date().toISOString().slice(0, 10)
   const monthAgo = new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10)
   const [bfStart, setBfStart] = useState(monthAgo)
   const [bfEnd, setBfEnd] = useState(today)
-  const [bfRunning, setBfRunning] = useState(false)
   const [bfResult, setBfResult] = useState<ExtDataBackfillResult | null>(null)
+  const bfJob = useAsyncSyncJob({
+    onDone: (job) => {
+      onSaved()
+      if (job.status === 'failed') { setError(job.error || '回补失败'); return }
+      const r = job.result
+      if (!r) return
+      const result: ExtDataBackfillResult = {
+        status: r.status ?? 'ok', total_days: r.total_days ?? 0, fetched: r.fetched ?? 0,
+        skipped_existing: r.skipped_existing ?? 0, empty: r.empty ?? 0,
+        failed: r.failed ?? [], rows_written: r.rows_written ?? 0,
+      }
+      setBfResult(result)
+      if (result.failed.length === 0) toast(`回补完成 · 写入 ${result.fetched} 日 ${result.rows_written} 行`, 'success')
+      else toast(`回补完成 · ${result.failed.length} 日失败 (见详情)`, 'error')
+    },
+  })
+  const bfRunning = bfJob.isRunning || bfJob.launching
 
   // 解析 JSON 输入, 失败时设置 error 并返回 null
   const parseJson = (str: string, label: string): Record<string, string> | undefined | null => {
@@ -448,30 +482,15 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
   }
 
   const handleRun = () => {
-    setRunning(true); setError(''); setRunResult(null)
-    api.extDataPullRun(config.id, effTimeoutSec)
-      .then(r => {
-        setRunResult(r)
-        onSaved()
-        if (r.status === 'ok') toast(`拉取成功 · ${r.rows} 行`, 'success')
-      })
+    setError(''); setRunResult(null)
+    void pullJob.launch(() => api.extDataPullRunAsync(config.id))
       .catch(e => setError(e.message || '执行失败'))
-      .finally(() => setRunning(false))
   }
 
   const handleBackfill = () => {
-    setBfRunning(true); setError(''); setBfResult(null)
-    // 服务端逐日串行拉取, 前端超时按 天数×单日超时 估算 (+30s 写盘缓冲)
-    const daySpan = Math.max(1, Math.round((Date.parse(bfEnd) - Date.parse(bfStart)) / 86400_000) + 1)
-    api.extDataBackfill(config.id, bfStart, bfEnd, daySpan * effTimeoutSec * 1000 + 30_000)
-      .then(r => {
-        setBfResult(r)
-        onSaved()
-        if (r.failed.length === 0) toast(`回补完成 · 写入 ${r.fetched} 日 ${r.rows_written} 行`, 'success')
-        else toast(`回补完成 · ${r.failed.length} 日失败 (见详情)`, 'error')
-      })
+    setError(''); setBfResult(null)
+    void bfJob.launch(() => api.extDataBackfillAsync(config.id, bfStart, bfEnd))
       .catch(e => setError(e.message || '回补失败'))
-      .finally(() => setBfRunning(false))
   }
 
   // 开关 toggle: 自动保存全量配置 (切换 enabled), 后端 refresh 后立即首次拉取
@@ -1050,12 +1069,19 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
                     className="h-9 shrink-0 inline-flex items-center gap-1.5 px-4 rounded-lg bg-accent text-white text-xs font-medium hover:bg-accent/90 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/40 transition-colors"
                   >
                     {bfRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <History className="h-3.5 w-3.5" />}
-                    回补
+                    {bfJob.isRunning ? `回补中 ${bfJob.job?.progress ?? 0}%` : '回补'}
                   </button>
                 </div>
                 <div className="text-[10px] text-muted/70">
                   单次上限 120 天（数秒至数分钟，取决于接口）；已有分区自动跳过，接口无该日数据记为空，可重复执行。
                 </div>
+                {bfJob.isRunning && bfJob.job && (
+                  <div className="text-[10px] text-accent">
+                    任务 {bfJob.job.id} · {bfJob.job.log[bfJob.job.log.length - 1]?.msg ?? '启动中…'}
+                    {' · '}
+                    <button className="underline" onClick={() => void bfJob.cancel()}>取消</button>
+                  </div>
+                )}
                 {bfResult && (
                   <div className="pt-2 border-t border-border/40 space-y-1">
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-secondary">

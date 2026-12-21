@@ -26,7 +26,7 @@ import logging
 import os
 import threading
 import time
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -567,3 +567,92 @@ def start_background(
     )
     _WORKER.start()
     return status()
+
+
+# 自动调度: 每个交易日 15:55 增量刷新最近 90 天公告 (距上次成功不足 20h 跳过)。
+_RP_AUTO_HOUR = 15
+_RP_AUTO_MINUTE = 55
+_RP_AUTO_MIN_INTERVAL = timedelta(hours=20)
+_RP_AUTO_LOOKBACK_DAYS = 90
+_RP_CN_TZ = timezone(timedelta(hours=8))
+
+
+def _rp_known_symbols(data_dir: Path) -> set[str] | None:
+    path = data_dir / "instruments" / "instruments.parquet"
+    if not path.is_file():
+        return None
+    try:
+        frame = pl.read_parquet(path, glob=False, columns=["symbol"])
+        return {str(value) for value in frame["symbol"].drop_nulls().to_list()}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("读取 instruments 失败, 减持自动同步不做标的过滤: %s", exc)
+        return None
+
+
+class ReducePlanScheduler:
+    """每日自动同步最近窗口; 启动后若数据过期先补跑一次。"""
+
+    def __init__(self) -> None:
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._data_dir: Path | None = None
+
+    def start(self, data_dir: Path) -> None:
+        self._data_dir = data_dir
+        self._stop.clear()
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._loop, name="reduce-plan-auto", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _needs_sync(self) -> bool:
+        if self._data_dir is None:
+            return False
+        root = dataset_dir(self._data_dir)
+        if not (root / "part.parquet").is_file():
+            return True
+        meta_path = root / "meta.json"
+        if not meta_path.is_file():
+            return True
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            last = datetime.fromisoformat(str(meta.get("synced_at") or ""))
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=UTC)
+            return datetime.now(UTC) - last >= _RP_AUTO_MIN_INTERVAL
+        except (OSError, ValueError, TypeError):
+            return True
+
+    def _trigger_incremental(self) -> None:
+        if self._data_dir is None or is_running():
+            return
+        today = datetime.now(_RP_CN_TZ).date()
+        start_background(
+            self._data_dir,
+            today - timedelta(days=_RP_AUTO_LOOKBACK_DAYS),
+            today,
+            known_symbols=_rp_known_symbols(self._data_dir),
+        )
+
+    def _loop(self) -> None:
+        if self._stop.wait(8):
+            return
+        try:
+            if self._needs_sync():
+                self._trigger_incremental()
+        except Exception:  # noqa: BLE001
+            logger.exception("减持计划自动补跑失败")
+        while not self._stop.wait(60):
+            now = datetime.now(_RP_CN_TZ)
+            if now.hour == _RP_AUTO_HOUR and _RP_AUTO_MINUTE <= now.minute < _RP_AUTO_MINUTE + 10:
+                try:
+                    if self._needs_sync():
+                        self._trigger_incremental()
+                except Exception:  # noqa: BLE001
+                    logger.exception("减持计划自动同步触发失败")
+
+
+reduce_plan_scheduler = ReducePlanScheduler()

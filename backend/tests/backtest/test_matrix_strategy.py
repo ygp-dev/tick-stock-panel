@@ -115,7 +115,10 @@ def test_research_factor_catalog_matches_matrix_features():
                 ),
             })
     panel = pl.DataFrame(rows)
-    factor_names = {item["id"] for item in FACTOR_COLUMNS}
+    from app.backtest.events import EVENT_FACTOR_NAMES
+
+    # 事件型因子由 events 快照单独 attach, 不属于矩阵特征, 不在本用例比较范围。
+    factor_names = {item["id"] for item in FACTOR_COLUMNS} - EVENT_FACTOR_NAMES
     expected = FactorBacktestService._compute_missing_factors(panel, factor_names)
     from app.backtest.fundamentals import (
         FUNDAMENTAL_FACTOR_NAMES,
@@ -123,12 +126,11 @@ def test_research_factor_catalog_matches_matrix_features():
     )
 
     fundamental_names = sorted(factor_names & FUNDAMENTAL_FACTOR_NAMES)
-    if fundamental_names:
-        # 夹具无财务数据: 两条路径都应得到全 null/NaN 列, 而不是报错。
+    # 夹具无财务/减仓计划等外部数据: 目录里这些因子两条路径都应得到全 null/NaN 列。
+    missing_names = sorted(name for name in factor_names if name not in expected.columns)
+    if missing_names:
         expected = expected.with_columns([
-            pl.lit(None, dtype=pl.Float64).alias(name)
-            for name in fundamental_names
-            if name not in expected.columns
+            pl.lit(None, dtype=pl.Float64).alias(name) for name in missing_names
         ])
     market = build_market_data_matrix(
         panel,

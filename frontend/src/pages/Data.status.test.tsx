@@ -13,6 +13,35 @@ import type { DataStatus } from '@/lib/api'
 
 vi.mock('@/lib/api', () => ({ api: {
   dataStatus: vi.fn(),
+  capitalFlowStatus: vi.fn(async () => ({
+    syncing: false, last_sync: null, last_as_of: null, count: 0, last_error: null,
+    blocked: false, blocked_until: null, cooldown_remaining_s: 0,
+    progress: {
+      phase: 'idle', slot: null, lmt: 0, target: 0, batch_target: 0,
+      done: 0, ok: 0, fail: 0, rows: 0, current: null, started_at: null, updated_at: null,
+    },
+    throttle: { interval_s: 1.8, batch_size: 25, batch_sleep_s: 8, batch_gap_s: 30, max_symbols: 300, cooldown_s: 1800 },
+    state: {
+      manual: { date: null, lmt: null, done: 0, complete: false },
+      auto: { date: null, lmt: null, done: 0, complete: false },
+    },
+    coverage: {
+      symbols_total: 0, symbols_covered: 0, latest_symbols: 0, rows: 0,
+      partitions: 0, date_start: null, date_end: null, coverage_ratio: 0,
+    },
+  })),
+  shareUnlockStatus: vi.fn(async () => ({ syncing: false, last_sync: null, rows: 0, last_error: null })),
+  shareUnlockOverview: vi.fn(async () => ({
+    available: false, rows: 0, symbols: 0, active_today: 0, meta: null, upcoming: [],
+  })),
+  f10RiskStatus: vi.fn(async () => ({
+    state: 'idle', start: null, end: null, months_total: 0, months_done: 0,
+    announcements_seen: 0, events_found: 0, rows: 0, started_at: null, finished_at: null,
+    message: '', error: null,
+  })),
+  f10RiskOverview: vi.fn(async () => ({
+    available: false, rows: 0, symbols: 0, meta: null, recent: [],
+  })),
   regimeCoverage: vi.fn(async () => ({ rows: 0, earliest_date: null, latest_date: null })),
   pipelineJobs: vi.fn(async () => ({ active_id: null, jobs: [] })),
   pipelineJob: vi.fn(async () => null),
@@ -96,6 +125,34 @@ it('storage 为 null 时不崩, 存储卡片降级为占位', async () => {
   expect(host.textContent).not.toContain('undefined')
   // busy 期间统计 null = 未知 (非"无数据"): 同步按钮不进首装引导呼吸态
   expect(host.querySelector('.animate-breath-sync')).toBeNull()
+})
+
+it('评级覆盖统计展示在数据总览卡片中', async () => {
+  const { api } = await import('@/lib/api')
+  vi.mocked(api.dataStatus).mockResolvedValue({
+    ...busyStatus,
+    indicators_ready: true,
+    ratings: {
+      rows: 2051,
+      symbols_covered: 1134,
+      symbols_total: 5000,
+      coverage_ratio: 0.2268,
+      earliest_date: '2026-09-19',
+      latest_date: '2026-12-17',
+      trading_days: 90,
+      latest_rows: 12,
+      latest_symbols: 11,
+      buy_increase_rows: 2048,
+      buy_increase_symbols: 1132,
+      coverage_start: '2026-09-19',
+    },
+  })
+
+  await renderPage()
+  expect(host.textContent).toContain('机构评级')
+  expect(host.textContent).toContain('1,134 / 5,000')
+  expect(host.textContent).toContain('买入/增持')
+  expect(host.textContent).toContain('22.7%')
 })
 
 it('非 busy 的空库 (stats_pending=false + 统计 null) 判为无数据, 显示首装引导', async () => {

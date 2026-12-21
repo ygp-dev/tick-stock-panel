@@ -199,3 +199,67 @@ def sync_index_daily(
     count = index_sync.sync_index_instruments(repo)
     rows = index_sync.sync_and_persist_index_daily(repo, capset, start_date=start, end_date=end)
     return {"status": "ok", "index_count": count, "rows_written": rows}
+
+
+# ---------------------------------------------------------------------------
+# 异步变体: 复用 pipeline job_store 单飞/进度/取消, 旧端点契约保持不变
+# ---------------------------------------------------------------------------
+
+@router.post("/sync_instruments/async")
+def sync_index_instruments_async(request: Request):
+    """异步同步指数标的列表, 返回 job_id (轮询 /api/pipeline/jobs/{id})。"""
+    from app.services.sync_job_runner import start_sync_job
+
+    repo = request.app.state.repo
+
+    def operation(progress):
+        progress("sync_instruments", 10, "拉取 CN_Index 指数标的列表…")
+        count = index_sync.sync_index_instruments(repo)
+        progress("done", 100, f"指数维表 {count} 只")
+        return {"status": "ok", "count": count}
+
+    return start_sync_job(request, operation=operation, label="index-instruments",
+                          refresh_repo_cache=True)
+
+
+@router.post("/sync_daily/async")
+def sync_index_daily_async(
+    request: Request,
+    days: int = Query(365, ge=30, le=5000),
+):
+    """异步同步指数日K, 返回 job_id (轮询 /api/pipeline/jobs/{id})。
+
+    执行体与 /sync_daily 完全一致(先刷维表再拉日K), 只是改为后台任务并
+    上报分块进度; 与主管道/回测共享重任务槽、任务期间暂停实时行情。
+    """
+    from app.services.sync_job_runner import start_sync_job
+
+    repo = request.app.state.repo
+    capset = request.app.state.capabilities
+    if not capset.has(Cap.KLINE_DAILY_BATCH):
+        raise HTTPException(status_code=403, detail="需要 Pro+ 权限 (batch K-line)")
+    end = datetime.now()
+    start = end - timedelta(days=days)
+
+    def operation(progress):
+        progress("sync_instruments", 5, "刷新 CN_Index 指数维表…")
+        count = index_sync.sync_index_instruments(repo)
+        progress("sync_instruments", 10, f"指数维表 {count} 只")
+        last = [10]
+
+        def on_chunk_done(current: int, total: int) -> None:
+            pct = 10 + int(85 * current / max(1, total))
+            # 自定义源空手回退 TickFlow 时会再走一轮批次, 进度只增不减
+            pct = max(pct, last[0])
+            last[0] = pct
+            progress("sync_daily", pct, f"指数日K {current}/{total}", stage_pct=int(100 * current / max(1, total)))
+
+        rows = index_sync.sync_and_persist_index_daily(
+            repo, capset, start_date=start, end_date=end,
+            on_chunk_done=on_chunk_done,
+        )
+        progress("done", 100, f"写入 {rows} 行")
+        return {"status": "ok", "index_count": count, "rows_written": rows}
+
+    return start_sync_job(request, operation=operation, pause_quotes=True,
+                          refresh_repo_cache=True, label="index-daily")

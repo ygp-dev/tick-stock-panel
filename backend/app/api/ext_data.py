@@ -1495,6 +1495,72 @@ async def run_pull(request: Request, config_id: str):
         raise HTTPException(400, f"拉取失败: {e}") from e
 
 
+@router.post("/{config_id}/pull/run/async")
+async def run_pull_async(request: Request, config_id: str):
+    """异步单次拉取并写入, 返回 job_id (轮询 /api/pipeline/jobs/{id})。
+
+    执行体与旧端点共用 ``execute_and_record_pull``; 该入口的 finally 会清理
+    ``pull_scheduler._running_ids``, 任务化后不需要额外兜底。旧端点契约不变。
+    """
+    from app.services.sync_job_runner import start_async_sync_job
+
+    store = _store(request)
+    config = await run_ext_data_io(store.get, config_id)
+    if not config:
+        raise HTTPException(404, f"配置 '{config_id}' 不存在")
+    if not config.pull or not config.pull.is_configured():
+        raise HTTPException(400, "拉取未配置或 URL/采集器为空")
+
+    async def operation(progress):
+        progress("init", 10, "拉取并写入…")
+        outcome = await execute_and_record_pull(
+            config,
+            _data_dir(request),
+            store=store,
+            keep_strategy_cache=False,
+            app_state=request.app.state,
+            refresh_views=lambda: _refresh_views(request),
+        )
+        n, d = outcome
+        resp = {"status": "ok" if outcome.status == "success" else outcome.status,
+                "rows": n, "date": d}
+        if outcome.status != "success":
+            resp["message"] = outcome.message
+        if outcome.partial_errors:
+            resp["partial_errors"] = list(outcome.partial_errors)
+        progress("done", 100, f"{n} 行 @ {d}")
+        return resp
+
+    return await start_async_sync_job(request, operation=operation, label="ext-pull")
+
+
+async def _backfill_precheck(request: Request, config_id: str, start: str, end: str):
+    """回补前置校验: 配置/日期/模式类错误在启动任务前同步抛 4xx。"""
+    from app.services.ext_pull import MAX_BACKFILL_DAYS
+
+    store = _store(request)
+    config = await run_ext_data_io(store.get, config_id)
+    if not config:
+        raise HTTPException(404, f"配置 '{config_id}' 不存在")
+    try:
+        start_d = date.fromisoformat(start)
+        end_d = date.fromisoformat(end)
+    except ValueError as e:
+        raise HTTPException(422, f"日期格式错误 (应为 YYYY-MM-DD): {e}") from e
+    if config.mode != "timeseries":
+        raise HTTPException(400, "仅 timeseries 模式支持历史回补 (snapshot 无历史概念)")
+    pull = config.pull
+    if not pull or not pull.url:
+        raise HTTPException(400, "拉取未配置或 URL 为空")
+    if not pull.date_param:
+        raise HTTPException(400, "接口未配置日期参数 (date_param) —— 需接口支持 ?日期参数= 历史查询")
+    if start_d > end_d:
+        raise HTTPException(400, "开始日期不能晚于结束日期")
+    if (end_d - start_d).days + 1 > MAX_BACKFILL_DAYS:
+        raise HTTPException(400, f"单次回补上限 {MAX_BACKFILL_DAYS} 天, 请分段执行")
+    return config, start_d, end_d
+
+
 @router.post("/{config_id}/backfill")
 async def backfill_history_ep(
     request: Request,
@@ -1507,24 +1573,48 @@ async def backfill_history_ep(
     前提: 配置为 timeseries 模式且拉取配置了 date_param (接口支持按日期
     查询)。幂等 —— 已存在的分区跳过, 失败单日不中断, 结果逐项返回。
     """
-    store = _store(request)
-    config = await run_ext_data_io(store.get, config_id)
-    if not config:
-        raise HTTPException(404, f"配置 '{config_id}' 不存在")
-    try:
-        start_d = date.fromisoformat(start)
-        end_d = date.fromisoformat(end)
-    except ValueError as e:
-        raise HTTPException(422, f"日期格式错误 (应为 YYYY-MM-DD): {e}") from e
-
     from app.services.ext_pull import backfill_history
 
+    config, start_d, end_d = await _backfill_precheck(request, config_id, start, end)
     try:
         result = await backfill_history(config, _data_dir(request), start_d, end_d)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     await run_ext_data_io(_refresh_views, request)
     return {"status": "ok", **result}
+
+
+@router.post("/{config_id}/backfill/async")
+async def backfill_history_async_ep(
+    request: Request,
+    config_id: str,
+    start: str = Query(..., description="开始日期 YYYY-MM-DD"),
+    end: str = Query(..., description="结束日期 YYYY-MM-DD (含)"),
+):
+    """异步历史回补, 返回 job_id (轮询 /api/pipeline/jobs/{id})。
+
+    逐日串行, 每天上报一次进度作为心跳/取消点; 幂等, 取消后重跑自动续补。
+    旧 /backfill 端点契约保持不变。
+    """
+    from app.services.ext_pull import backfill_history
+    from app.services.sync_job_runner import start_async_sync_job
+
+    config, start_d, end_d = await _backfill_precheck(request, config_id, start, end)
+    data_dir = _data_dir(request)
+
+    async def operation(progress):
+        def on_progress(done: int, total: int, day: str) -> None:
+            denom = max(1, total)
+            progress("backfill", int(95 * done / denom), f"回补 {done}/{total} · {day}",
+                     stage_pct=int(100 * done / denom), skip_log=True)
+
+        result = await backfill_history(config, data_dir, start_d, end_d, on_progress=on_progress)
+        await run_ext_data_io(_refresh_views, request)
+        progress("done", 100, f"写入 {result['fetched']} 日 / {result['rows_written']} 行")
+        return {"status": "ok", **result}
+
+    return await start_async_sync_job(request, operation=operation, long_running=True,
+                                     label="ext-backfill")
 
 
 # ---------------------------------------------------------------------------

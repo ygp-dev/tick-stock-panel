@@ -50,6 +50,10 @@ import { RepairDailyPanel } from '@/components/data/RepairDailyPanel'
 import { DataIntegrityPanel } from '@/components/data/DataIntegrityPanel'
 import { EnrichedRebuildPanel } from '@/components/data/EnrichedRebuildPanel'
 import { FinancialSyncPanel } from '@/components/data/FinancialSyncPanel'
+import { CapitalFlowCard } from '@/components/data/CapitalFlowCard'
+import { ShareUnlockCard } from '@/components/data/ShareUnlockCard'
+import { F10RiskCard } from '@/components/data/F10RiskCard'
+import { RatingsCard } from '@/components/data/RatingsCard'
 import { MinuteSyncConfig } from '@/components/data/MinuteSyncConfig'
 import { AdjFactorSyncConfig } from '@/components/data/AdjFactorSyncConfig'
 import { RegimeConfigCard } from '@/components/data/RegimeConfigCard'
@@ -182,13 +186,11 @@ export function Data() {
     onSuccess: () => qc.invalidateQueries({ queryKey: QK.extData }),
   })
 
+  // 指数日K改为异步任务: 立即返回 job_id, 复用页面已有的任务卡片/轮询;
+  // 任务终态的统一失效逻辑在下方 job.data effect 中, 此处不再提前刷缓存。
   const syncIndexDaily = useMutation({
-    mutationFn: () => api.syncIndexDaily(indexSyncDays),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: QK.dataStatus })
-      qc.invalidateQueries({ queryKey: QK.indexQuotes })
-      qc.invalidateQueries({ queryKey: ['index-daily'] })
-    },
+    mutationFn: () => api.syncIndexDailyAsync(indexSyncDays),
+    onSuccess: ({ job_id }) => setActiveJobId(job_id),
   })
 
   const prefs = usePreferences()
@@ -600,6 +602,20 @@ export function Data() {
             settingsOpen={openSettings === 'regime'}
           />
         )
+      case 'capital_flow':
+        return <CapitalFlowCard />
+      case 'share_unlock':
+        return <ShareUnlockCard />
+      case 'f10_risk':
+        return <F10RiskCard />
+      case 'ratings':
+        return (
+          <RatingsCard
+            stats={s?.ratings}
+            loading={isLoading}
+            onRefresh={() => qc.invalidateQueries({ queryKey: QK.dataStatus })}
+          />
+        )
       default:
         return null
     }
@@ -917,8 +933,13 @@ export function Data() {
                 { label: '日 K',     files: storage?.daily_files,       size: storage?.daily_size_mb },
                 { label: '除权因子', files: storage?.adj_factor_files,  size: storage?.adj_factor_size_mb },
                 { label: 'Enriched', files: storage?.enriched_files,    size: storage?.enriched_size_mb },
+                { label: '指数',     files: storage?.index_files,        size: storage?.index_size_mb },
+                { label: 'ETF',      files: storage?.etf_files,          size: storage?.etf_size_mb },
                 { label: '分钟 K',   files: storage?.minute_files,      size: storage?.minute_size_mb },
                 { label: '财务数据', files: storage?.financials_files,   size: storage?.financials_size_mb },
+                { label: '资金流',   files: storage?.capital_flow_files, size: storage?.capital_flow_size_mb },
+                { label: '机构评级', files: storage?.ratings_files,      size: storage?.ratings_size_mb },
+                { label: '事件数据', files: storage?.events_files,       size: storage?.events_size_mb },
               ].map((item) => (
                 <div key={item.label} className="flex items-center justify-between text-[11px]">
                   <span className="text-muted">{item.label}</span>

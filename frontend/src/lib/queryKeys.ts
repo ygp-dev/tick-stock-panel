@@ -140,6 +140,12 @@ export const QK = {
 
   // Data / Pipeline
   dataStatus:           ['data-status'] as const,
+  capitalFlowStatus:    ['capital-flow-status'] as const,
+  shareUnlockStatus:    ['share-unlock-status'] as const,
+  shareUnlockOverview:  (limit = 10) => ['share-unlock-overview', limit] as const,
+  f10RiskStatus:        ['f10-risk-status'] as const,
+  f10RiskOverview:      (limit = 10) => ['f10-risk-overview', limit] as const,
+  ratingsStatus:        ['ratings-status'] as const,
   dataIntegrity:        ['data-integrity'] as const,
   /** 分钟数据缺口体检 (发现本地分区中不完整的 标的×交易日) */
   minuteGaps:           ['minute-gaps'] as const,

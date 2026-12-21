@@ -21,7 +21,8 @@ import { storage } from '@/lib/storage'
 
 export type CardKey =
   | 'instruments' | 'daily' | 'adj_factor' | 'enriched'
-  | 'index' | 'etf' | 'minute' | 'financials' | 'regime'
+  | 'index' | 'etf' | 'minute' | 'financials' | 'regime' | 'capital_flow'
+  | 'share_unlock' | 'f10_risk' | 'ratings'
 
 interface CardDef {
   key: CardKey
@@ -31,6 +32,8 @@ interface CardDef {
   defaultHiddenIfNoCap: boolean
   /** 无条件默认隐藏(用户可在设置里手动开启) */
   defaultHidden?: boolean
+  /** 超过默认前 N 张也默认显示 (新增的关键数据卡片, 避免恢复默认后被隐藏) */
+  defaultVisible?: boolean
 }
 
 /** 数据画像卡片定义 —— 默认顺序即此数组顺序 */
@@ -44,6 +47,10 @@ export const DATA_CARD_DEFS: CardDef[] = [
   { key: 'minute',      label: '分钟 K',   desc: '分钟级K线(依赖分钟K批量数据)',  defaultHiddenIfNoCap: true },
   { key: 'financials',  label: '财务数据', desc: '财报数据(依赖财务数据)',    defaultHiddenIfNoCap: true },
   { key: 'regime',      label: '市场环境', desc: '每日环境状态(本地计算)', defaultHiddenIfNoCap: false },
+  { key: 'capital_flow', label: '资金流', desc: '主力净流入(东财) · 全市场', defaultHiddenIfNoCap: false, defaultVisible: true },
+  { key: 'share_unlock', label: '解禁日历', desc: '限售股解禁(东财) · 自动同步', defaultHiddenIfNoCap: false, defaultVisible: true },
+  { key: 'f10_risk',    label: 'F10 风险', desc: '处罚/诉讼/问询/预亏/质押', defaultHiddenIfNoCap: false, defaultVisible: true },
+  { key: 'ratings',     label: '机构评级', desc: '东财研报 · 评级覆盖与买入/增持', defaultHiddenIfNoCap: false, defaultVisible: true },
 ]
 
 const DEFAULT_ORDER = DATA_CARD_DEFS.map(d => d.key)
@@ -120,10 +127,13 @@ export function PageSettingsModal({
   const toggle = (key: CardKey) => persistVisible({ ...visible, [key]: !(visible[key] ?? true) })
 
   const reset = () => {
-    // 恢复默认: 默认顺序 + 仅勾选前 5 张卡片, 其余隐藏
+    // 恢复默认: 默认顺序 + 勾选前 5 张卡片与标记 defaultVisible 的关键数据卡片, 其余隐藏
     const defaultOrder = [...DEFAULT_ORDER]
     const defaultVisible: Record<string, boolean> = {}
-    defaultOrder.forEach((k, i) => { defaultVisible[k] = i < DEFAULT_VISIBLE_COUNT })
+    const defMap = new Map(DATA_CARD_DEFS.map(d => [d.key, d]))
+    defaultOrder.forEach((k, i) => {
+      defaultVisible[k] = i < DEFAULT_VISIBLE_COUNT || !!defMap.get(k)?.defaultVisible
+    })
     storage.dataCardVisible.set(defaultVisible)
     storage.dataCardOrder.set(defaultOrder)
     setVisible(defaultVisible)

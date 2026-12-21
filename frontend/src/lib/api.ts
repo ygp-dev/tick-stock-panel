@@ -240,13 +240,257 @@ export interface ReducePlanOverview {
   recent: ReducePlanItem[]
 }
 
+/** AI 精选: 统一盈亏比口径(第一/第二防守位、第一/第二目标位)。 */
+export interface AiPickTradeLevels {
+  observe_price: number | null
+  support1: number | null
+  support2: number | null
+  target1: number | null
+  target2: number | null
+  rr: number | null
+  risk_pct: number | null
+  reward_pct: number | null
+  status: string
+}
+
+/** AI 精选: 数据完整度拆分 — 核心评分数据(技术/财务/信号) 与 扩展信息(估值/资金/评级/事件)。 */
+export interface AiPickCompletenessGroup {
+  available: number
+  total: number
+  missing: string[]
+}
+
+export interface AiPickCompleteness {
+  technical: AiPickCompletenessGroup
+  financial: AiPickCompletenessGroup
+  signal: AiPickCompletenessGroup
+  /** 核心评分数据完整度(五维波段评分实际用到的字段) */
+  core_pct: number
+  /** 扩展信息完整度; 批量阶段未补齐时为 null */
+  extended_pct: number | null
+  /** 兼容旧字段: 等于 core_pct */
+  overall_pct: number
+  extended?: {
+    checked: boolean
+    status: string
+    available: number
+    total: number
+    pct: number | null
+    missing: string[]
+    groups: {
+      valuation?: AiPickCompletenessGroup
+      capital_flow?: AiPickCompletenessGroup
+      ratings?: AiPickCompletenessGroup
+      events?: AiPickCompletenessGroup
+    }
+  }
+}
+
+/** AI 精选: 五维波段评分中单条扣分项(程序统一规则计算)。 */
+export interface AiPickScoreItem {
+  item: string
+  delta: number
+  detail: string
+}
+
+/** AI 精选: 基本面与风险/盈亏比与空间维度的子项评分 */
+export interface AiPickScoreSub {
+  key: string
+  label: string
+  score: number
+  max: number
+  items: AiPickScoreItem[]
+}
+
+export interface AiPickScoreDim {
+  score: number
+  max: number
+  basis: string
+  items: AiPickScoreItem[]
+  /** 基本面与风险维度: 成长能力/盈利能力/现金流与盈利质量/财务安全性/波动与事件风险 五个子项 */
+  subs?: AiPickScoreSub[]
+}
+
+/** AI 精选: 程序计算的五维波段交易机会评分与逐项扣分明细 */
+export interface AiPickScoreBreakdown {
+  /** 趋势结构 25 */
+  trend_structure: AiPickScoreDim
+  /** 买入位置 25 */
+  entry_position: AiPickScoreDim
+  /** 量价配合 15 */
+  volume_price: AiPickScoreDim
+  /** 盈亏比与空间 20 */
+  rr_space: AiPickScoreDim
+  /** 基本面与风险 15 */
+  fundamental_risk: AiPickScoreDim
+  total: number
+  source?: string
+  rule_version?: string
+  /** 评分规则代码哈希(版本+规则函数源码); 与 rule_version 一起判断规则是否变化 */
+  rule_hash?: string
+  input_digest?: string
+  data_as_of?: string
+}
+
+/** AI 精选: 五条硬性买入门槛中的单条 */
+export interface AiPickBuyGate {
+  ok: boolean
+  label: string
+  detail: string
+}
+
+/** AI 精选: 波段买入决策(评分档位 + 硬性门槛 + 交易状态) */
+export interface AiPickBuyDecision {
+  score: number
+  grade: '可买入候选' | '较好机会' | '等待机会' | '观察' | '排除' | string
+  grade_raw?: string
+  status: '当前可买入候选' | '较好机会(待确认)' | '等待回踩' | '等待突破' | '暂不适合参与' | string
+  buyable: boolean
+  hard_gates_ok: boolean
+  gates: Record<string, AiPickBuyGate>
+  failed_gates: string[]
+  wait_for: string
+  entry_method: string
+  hold_days?: string
+}
+
+/** AI 精选: 突破分层口径(历史信号确认 / 当前价格突破 / 当前量价突破 / 交易机会成熟) */
+export interface AiPickBreakoutLayers {
+  /** 历史价格突破信号确认(仅历史确认线判定) */
+  historical_price_confirmed?: boolean | null
+  /** 历史突破信号触发日量能是否达标 */
+  historical_volume_ok?: boolean | null
+  /** 历史突破信号成立(价格确认+触发日量能达标) */
+  historical_breakout_confirmed?: boolean | null
+  /** 当前价格突破条件: 当前收盘 > 当前观察突破位(前20日高, 不含当日) */
+  current_price_breakout_ready?: boolean | null
+  /** 当前量价突破条件: 当前价格突破条件 + 当日额/20日均额≥1.3倍 */
+  current_volume_price_breakout_ready?: boolean | null
+  /** 当前突破入场条件: 当前量价突破条件 + 突破已完成次日确认 */
+  current_breakout_entry_ready?: boolean | null
+  /** 回踩入场条件: 收盘贴近MA25±3%且站上MA60 */
+  pullback_entry_ready?: boolean | null
+  /** 兼容旧字段: price_confirmed=历史价格确认; volume_price_confirmed=当前量价突破条件 */
+  price_confirmed?: boolean | null
+  volume_price_confirmed?: boolean | null
+  trade_mature?: boolean
+  status?: string | null
+}
+
+/** AI 精选: 独立信号快照(策略信号与突破信号分别记录 ID 与触发日期) */
+export interface AiPickSignal {
+  id: string
+  type: 'strategy' | 'breakout' | string
+  label: string
+  trigger_date: string | null
+  valid?: boolean | null
+  ret_since?: number | null
+  status?: string | null
+  volume_ok?: boolean | null
+}
+
 /** AI 精选: 一只候选的 AI 排序结论 (附带关键客观数据, 便于表格直接展示)。 */
 export interface AiPickItem {
   symbol: string
   name: string
   /** 0~100, 模型给不出时为 null */
   score: number | null
+  /** 五维波段评分分项(满分 趋势结构25/买入位置25/量价配合15/盈亏比与空间20/基本面与风险15) */
+  scores?: {
+    trend_structure?: number | null
+    entry_position?: number | null
+    volume_price?: number | null
+    rr_space?: number | null
+    fundamental_risk?: number | null
+  }
+  /** 五维各自的主要扣分/得分依据(由程序评分明细生成, 与分数严格一致) */
+  score_notes?: {
+    trend_structure?: string
+    entry_position?: string
+    volume_price?: string
+    rr_space?: string
+    fundamental_risk?: string
+  }
+  /** 模型对各维度的定性点评(仅备查, 不作为分数依据) */
+  score_notes_model?: {
+    trend_structure?: string
+    entry_position?: string
+    volume_price?: string
+    rr_space?: string
+    fundamental_risk?: string
+  }
+  /** 程序统一扣分规则算出的五维波段评分明细 */
+  score_breakdown?: AiPickScoreBreakdown | null
+  /** 波段买入决策: 评分档位/交易状态/硬性门槛/等待条件/入场方式 */
+  buy_decision?: AiPickBuyDecision | null
+  buy_grade?: '可买入候选' | '较好机会' | '等待机会' | '观察' | '排除' | string | null
+  buy_status?: '当前可买入候选' | '较好机会(待确认)' | '等待回踩' | '等待突破' | '暂不适合参与' | string | null
+  buyable?: boolean | null
+  hard_gates_ok?: boolean | null
+  hard_gates?: Record<string, AiPickBuyGate> | null
+  failed_gates?: string[] | null
+  wait_for?: string | null
+  entry_method?: string | null
+  /** 系统机会规则的量化检查项(布尔/数值/入场路径字符串) */
+  opportunity_checks?: Record<string, boolean | number | string | null>
+  /** 入场路径: breakout(突破) / pullback(回踩) / both / none */
+  entry_path?: string | null
+  /** 额/20日均额(放量确认口径, ≥1.3 才算量能确认) 与量比(仅参考) */
+  amount_ratio_20d?: number | null
+  volume_ratio?: number | null
+  /** 突破状态: 未突破 / 初步突破 / 临界观察 / 突破确认 / 突破失败 */
+  breakout_status?: string | null
+  breakout_level?: number | null
+  /** 统一确认线(突破位 × (1+缓冲)); 次日收盘≥该价才算突破确认候选 */
+  breakout_buffer_price?: number | null
+  breakout_date?: string | null
+  /** 突破信号触发日(独立于策略信号) */
+  breakout_trigger_date?: string | null
+  breakout_volume_ok?: boolean | null
+  /** 突破分层口径: 历史信号确认 ≠ 当前价格/量价突破条件 ≠ 当前入场条件 ≠ 交易机会成熟 */
+  breakout_layers?: AiPickBreakoutLayers | null
+  /** 历史突破信号是否成立(价格确认+触发日量能达标); 不代表当前入场成立 */
+  historical_breakout_confirmed?: boolean | null
+  historical_breakout_volume_ok?: boolean | null
+  historical_price_breakout_confirmed?: boolean | null
+  /** 历史确认线(突破位×(1+0.5%)); 只用于判断历史信号 */
+  historical_confirm_line?: number | null
+  /** 当前交易观察突破位(前20日高, 不含当日); 判断当前入场只用它 */
+  current_breakout_level?: number | null
+  current_price_breakout_ready?: boolean | null
+  current_volume_price_breakout_ready?: boolean | null
+  current_breakout_entry_ready?: boolean | null
+  pullback_entry_ready?: boolean | null
+  /** 系统交易计划模式判定(当前属于方案A/方案B/观察状态) */
+  plan_mode?: string | null
+  plan_mode_key?: string | null
+  plan_mode_prefer?: string | null
+  /** 策略信号触发日(统一原始信号字段 signal_trigger_date) */
+  signal_trigger_date?: string | null
+  /** 该标的全部独立信号(策略信号/突破信号分别有 ID 与触发日期) */
+  signals?: AiPickSignal[]
+  /** 评分规则版本 / 数据快照日 / 输入指纹(用于追溯分数变化) */
+  score_rule_version?: string | null
+  score_rule_hash?: string | null
+  score_input_digest?: string | null
+  data_as_of?: string | null
+  scored_at?: string | null
+  /** 统一盈亏比口径 */
+  trade_levels?: AiPickTradeLevels | null
+  /** 数据完整度 */
+  data_completeness?: AiPickCompleteness | null
+  /** 系统流动性判定档位与依据 */
+  liquidity?: string
+  liquidity_note?: string
+  /** 系统三周期趋势判定 */
+  trend_short?: string
+  trend_mid?: string
+  trend_long?: string
   verdict: '重点关注' | '可跟踪' | '观望' | '回避'
+  /** 当前交易机会(独立于质量分): 由系统统一规则计算, 四档 */
+  opportunity?: '成熟' | '待确认' | '暂不成熟' | '不适合'
+  /** 交易机会的统一判定理由 */
+  opportunity_reason?: string
   thesis: string
   top_risk: string
   raw_close: number | null
@@ -268,11 +512,21 @@ export interface AiPickResult {
   generated_at: string
   elapsed_ms?: number
   total: number
+  /** 当前可买入候选数量(五条硬性门槛全部通过且评分≥85) */
+  buyable_count?: number
   /** 模型对这批候选整体位置的判断 */
   market: string
   picks: AiPickItem[]
   coverage?: number
   note?: string
+  /** 非空表示这是按选股页筛选后的标的跑出的结果 (缓存区间后缀) */
+  scope?: string
+  prompt_version?: string
+  /** 评分规则版本 / 规则代码哈希 / 数据快照日 / 评分时间 */
+  score_rule_version?: string
+  score_rule_hash?: string
+  data_as_of?: string
+  scored_at?: string
   /** 逐只分析缓存: symbol -> 正文 */
   details?: Record<string, {
     content: string
@@ -280,6 +534,104 @@ export interface AiPickResult {
     extra?: string
     /** 跨日复用时标记来源交易日 */
     from_as_of?: string
+    prompt_version?: string
+    score_rule_version?: string
+  }>
+}
+
+/** AI 精选推荐效果跟踪: 前瞻收益/波动/胜率的一段窗口统计 */
+export interface AiPickHorizonStat {
+  count: number
+  avg_return: number | null
+  win_rate: number | null
+  avg_mfe: number | null
+  avg_mae: number | null
+  avg_win?: number | null
+  avg_loss?: number | null
+  /** 盈亏比 = 盈利样本平均收益 / |亏损样本平均亏损| */
+  pl_ratio?: number | null
+  /** 失效触发率: 窗口内收盘跌破快照MA60支撑价的样本占比 */
+  invalid_rate?: number | null
+  /** 初始突破样本中次日收盘站上确认线的比例 */
+  breakout_confirm_t1_rate?: number | null
+  /** 窗口内触及第一防守位(止损)的样本占比 */
+  stop_hit_rate?: number | null
+  /** 窗口内触及第一目标位(止盈)的样本占比 */
+  take_hit_rate?: number | null
+}
+
+/** AI 精选推荐效果跟踪报告 */
+export interface AiPickTrackingReport {
+  generated_at: string
+  snapshot_count: number
+  recommendation_count: number
+  evaluated_count: number
+  by_horizon: Record<string, AiPickHorizonStat>
+  by_opportunity: Record<string, { count: number } & Record<string, AiPickHorizonStat>>
+  /** 按波段买入状态分组(当前可买入候选/较好机会待确认/等待回踩/等待突破/暂不适合参与) */
+  by_buy_status?: Record<string, { count: number } & Record<string, AiPickHorizonStat>>
+  /** 按波段评分档位分组 */
+  by_buy_grade?: Record<string, { count: number } & Record<string, AiPickHorizonStat>>
+  by_quality: Record<string, { count: number } & Record<string, AiPickHorizonStat>>
+  by_verdict?: Record<string, { count: number } & Record<string, AiPickHorizonStat>>
+  by_strategy?: Record<string, { count: number } & Record<string, AiPickHorizonStat>>
+  by_breakout?: Record<string, { count: number } & Record<string, AiPickHorizonStat>>
+  /** 按突破三层口径分组(价格确认/量价确认/交易成熟) */
+  by_breakout_layer?: Record<string, { count: number } & Record<string, AiPickHorizonStat>>
+  by_pl_ratio?: Record<string, { count: number } & Record<string, AiPickHorizonStat>>
+  /** 按入场路径(突破/回踩)分别统计后续表现 */
+  by_entry_path?: Record<string, { count: number } & Record<string, AiPickHorizonStat>>
+  score_rule_versions?: string[]
+  score_rule_hashes?: string[]
+  opportunity_upgrades?: {
+    pending_total: number
+    upgraded_to_mature: number
+    rate: number | null
+    window_days: number
+  }
+  /** 每批推荐的分布: 重点关注/成熟/待确认/暂不成熟/不适合/实际满足全部条件 */
+  by_batch?: Array<{
+    as_of: string
+    strategy_id: string | null
+    strategy_name: string | null
+    scope: string
+    total: number
+    focus_count: number
+    mature_count: number
+    pending_count: number
+    not_mature_count: number
+    unsuitable_count: number
+    actually_qualified: number
+    buyable_count?: number
+    statuses?: Record<string, number>
+  }>
+  batch_outcome?: {
+    batch_count: number
+    total_candidates: number
+    focus_count: number
+    mature_count: number
+    pending_count: number
+    not_mature_count: number
+    unsuitable_count: number
+    actually_qualified: number
+    buyable_count?: number
+    mature_share: number | null
+  }
+  /** T+1 突破确认率: 初始突破样本中次日收盘站上确认线的比例 */
+  breakout_t1?: {
+    sample_count: number
+    confirmed: number
+    rate: number | null
+  }
+  snapshots: Array<{
+    as_of: string
+    strategy_id: string
+    strategy_name: string
+    scope: string
+    total: number
+    prompt_version: string | null
+    score_rule_version?: string | null
+    score_rule_hash?: string | null
   }>
 }
 
@@ -3943,6 +4295,19 @@ export const api = {
       `/api/index/sync_daily?days=${days}`,
       { method: 'POST' },
     ),
+  /** 异步变体: 立即返回 job_id, 用 api.pipelineJob(id) 轮询进度/结果 */
+  syncIndexInstrumentsAsync: () =>
+    request<{ job_id: string; reused?: boolean }>('/api/index/sync_instruments/async', { method: 'POST' }),
+  syncIndexDailyAsync: (days = 365) =>
+    request<{ job_id: string; reused?: boolean }>(
+      `/api/index/sync_daily/async?days=${days}`,
+      { method: 'POST' },
+    ),
+  syncSymbolBatchAsync: (symbols: string[], days = 250) =>
+    request<{ job_id: string; reused?: boolean }>(
+      `/api/kline/sync_batch/async?days=${days}`,
+      { method: 'POST', body: JSON.stringify(symbols) },
+    ),
   syncSymbol: (symbol: string, days = 250) =>
     request<{ symbol: string; rows_written: number }>(
       `/api/kline/sync?symbol=${encodeURIComponent(symbol)}&days=${days}`,
@@ -4552,6 +4917,46 @@ export const api = {
     ),
 
   dataStatus: () => request<DataStatus>('/api/data/status'),
+  /** 资金流覆盖画像 + 同步进度 (状态轮询, 服务端带 20s 覆盖率缓存) */
+  capitalFlowStatus: () => request<CapitalFlowStatus>('/api/capital-flow/status'),
+  /** 触发资金流后台同步 (防风控: 服务端串行节流, 同一时间只允许一个任务) */
+  capitalFlowSync: (payload: { lmt?: number; symbol_limit?: number } = {}) =>
+    request<CapitalFlowTriggerResult>('/api/capital-flow/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  capitalFlowCancel: () => request<CapitalFlowTriggerResult>('/api/capital-flow/cancel', { method: 'POST' }),
+
+  // ===== 解禁日历 (share-unlock) =====
+  shareUnlockStatus: () => request<ShareUnlockStatus>('/api/share-unlock/status'),
+  shareUnlockOverview: (limit = 10) =>
+    request<ShareUnlockOverview>(`/api/share-unlock/overview?limit=${limit}`),
+  shareUnlockSync: () => request<{ status: string; job?: Record<string, unknown> }>(
+    '/api/share-unlock/sync', { method: 'POST' },
+  ),
+
+  // ===== F10 风险事件 (f10-risk) =====
+  f10RiskStatus: () => request<F10RiskStatus>('/api/f10-risk/status'),
+  f10RiskOverview: (limit = 10) =>
+    request<F10RiskOverview>(`/api/f10-risk/overview?limit=${limit}`),
+  f10RiskSync: (params: { start?: string; end?: string } = {}) => {
+    const qs = new URLSearchParams()
+    if (params.start) qs.set('start', params.start)
+    if (params.end) qs.set('end', params.end)
+    const q = qs.toString()
+    return request<{ status: string; job?: Record<string, unknown> }>(
+      `/api/f10-risk/sync${q ? `?${q}` : ''}`, { method: 'POST' },
+    )
+  },
+
+  // ===== 机构评级 (ratings) =====
+  ratingsStatus: () => request<{ running?: boolean; [key: string]: unknown }>('/api/ratings/status'),
+  /** 手动触发研报评级同步 (后台线程, 单飞; 首次补近 N 天) */
+  ratingsSync: (days = 90) =>
+    request<{ started: boolean; reason?: string; days?: number }>('/api/ratings/sync', {
+      method: 'POST',
+      body: JSON.stringify({ days }),
+    }),
   dataIntegrity: () => request<{
     report: IntegrityReport | null
     blocking_assets?: IntegrityAsset[]
@@ -4567,6 +4972,8 @@ export const api = {
     }),
   dataClear: () => request<{ deleted_files: number }>('/api/data/clear', { method: 'POST' }),
   refreshCache: () => request<{ ok: boolean }>('/api/data/refresh-cache', { method: 'POST' }),
+  refreshCacheAsync: () =>
+    request<{ job_id: string; reused?: boolean }>('/api/data/refresh-cache/async', { method: 'POST' }),
   enrichedSchema: (table: string) => request<EnrichedField[]>(`/api/data/schema/${table}`),
 
   testEndpoint: (url: string, rounds?: number) =>
@@ -4939,6 +5346,16 @@ export const api = {
       `/api/ext-data/${id}/pull/run`,
       { method: 'POST', timeoutMs: extPullTimeoutMs(timeoutSeconds) },
     ),
+  extDataPullRunAsync: (id: string) =>
+    request<{ job_id: string; reused?: boolean }>(
+      `/api/ext-data/${encodeURIComponent(id)}/pull/run/async`,
+      { method: 'POST' },
+    ),
+  extDataBackfillAsync: (id: string, start: string, end: string) =>
+    request<{ job_id: string; reused?: boolean }>(
+      `/api/ext-data/${encodeURIComponent(id)}/backfill/async?start=${start}&end=${end}`,
+      { method: 'POST' },
+    ),
 
   /** 历史回补: 按本地交易日逐日拉取写入 timeseries 分区 (需 pull.date_param)。
    *  timeoutMs 由调用方按 天数×单日超时 估算传入 (服务端逐日串行, 总耗时随天数线性)。 */
@@ -5042,37 +5459,54 @@ export const api = {
   },
 
   /** AI 精选: 读取某策略某日已有的排序结果 */
-  aiPickLatest: (strategyId: string, asOf?: string) => {
+  aiPickLatest: (strategyId: string, asOf?: string, symbols?: string[]) => {
     const p = new URLSearchParams({ strategy_id: strategyId })
     if (asOf) p.set('as_of', asOf)
+    if (symbols?.length) p.set('symbols', symbols.join(','))
     return request<{
       as_of: string
       result: AiPickResult | null
       /** 最新行情日还没跑过排序, 返回的是最近一次历史结果 */
       fallback: boolean
       latest_date: string | null
+      /** 结果由旧版提示词生成, 建议重新运行 AI 排序 */
+      stale_prompt?: boolean
     }>(`/api/ai-pick/latest?${p}`)
   },
 
   /** AI 精选: 该策略所有已落盘结果的日期索引 (倒序) */
-  aiPickHistory: (strategyId: string) =>
-    request<{ strategy_id: string; history: AiPickHistoryItem[] }>(
-      `/api/ai-pick/history?${new URLSearchParams({ strategy_id: strategyId })}`,
-    ),
+  aiPickHistory: (strategyId: string, symbols?: string[]) => {
+    const p = new URLSearchParams({ strategy_id: strategyId })
+    if (symbols?.length) p.set('symbols', symbols.join(','))
+    return request<{ strategy_id: string; history: AiPickHistoryItem[] }>(
+      `/api/ai-pick/history?${p}`,
+    )
+  },
 
   /** AI 精选: 触发一次排序。后端默认复用当天已有结果, refresh=true 强制重算。
    *  单次调用要跑完整横截面比较, 耗时 2~5 分钟, 因此关闭请求超时。 */
   aiPickRun: (body: {
     strategy_id: string; as_of?: string
     params?: Record<string, unknown>; refresh?: boolean
+    symbols?: string[]
   }) =>
     request<{ cached: boolean; result: AiPickResult }>('/api/ai-pick/run', {
       method: 'POST', body: JSON.stringify(body), timeoutMs: null,
     }),
 
+  /** AI 精选: 推荐结果效果跟踪 (前瞻收益/波动/分档胜率) */
+  aiPickTracking: (strategyId?: string, symbols?: string[]) => {
+    const p = new URLSearchParams()
+    if (strategyId) p.set('strategy_id', strategyId)
+    if (symbols?.length) p.set('symbols', symbols.join(','))
+    const qs = p.toString()
+    return request<AiPickTrackingReport>(`/api/ai-pick/tracking${qs ? `?${qs}` : ''}`)
+  },
+
   /** AI 精选: 逐只深度分析 (NDJSON 流式, 结果按 symbol 缓存) */
   async *aiPickAnalyzeStream(body: {
     strategy_id: string; symbol: string; as_of?: string; extra?: string
+    symbols?: string[]
   }): AsyncGenerator<{
     type: 'chunk' | 'cached' | 'done' | 'error' | 'ping'
     text?: string
@@ -5918,6 +6352,23 @@ export interface PipelineJob {
     minute_received?: number
     minute_missing?: number
     skipped_stages?: string[]
+    // /async 手动同步任务的结果 (指数/个股日K、缓存重建、扩展数据拉取/回补)
+    status?: string
+    ok?: boolean
+    count?: number
+    rows_written?: number
+    symbols?: string[]
+    zero_row_symbols?: string[]
+    failed_symbols?: string[]
+    rows?: number
+    date?: string
+    message?: string
+    partial_errors?: string[]
+    fetched?: number
+    total_days?: number
+    skipped_existing?: number
+    empty?: number
+    failed?: { date: string; reason: string }[]
   } | null
   error: string | null
 }
@@ -5971,6 +6422,147 @@ interface InstrumentsStats {
   named: number
 }
 
+/** 数据总览 · 机构评级覆盖统计 (data/ratings/date=* 分区) */
+export interface RatingsCoverage {
+  rows: number
+  symbols_covered: number
+  symbols_total: number
+  /** 0~1, covered / total */
+  coverage_ratio: number
+  earliest_date: string | null
+  latest_date: string | null
+  trading_days: number
+  latest_rows: number
+  latest_symbols: number
+  buy_increase_rows: number
+  buy_increase_symbols: number
+  coverage_start: string | null
+}
+
+export interface CapitalFlowCoverage {
+  symbols_total: number
+  symbols_covered: number
+  latest_symbols: number
+  rows: number
+  partitions: number
+  date_start: string | null
+  date_end: string | null
+  coverage_ratio: number
+}
+
+export interface CapitalFlowProgress {
+  phase: 'idle' | 'running' | 'blocked' | 'cancelled'
+  slot: string | null
+  lmt: number
+  target: number
+  batch_target: number
+  done: number
+  ok: number
+  fail: number
+  rows: number
+  current: string | null
+  started_at: string | null
+  updated_at: string | null
+}
+
+export interface CapitalFlowStatus {
+  syncing: boolean
+  last_sync: string | null
+  last_as_of: string | null
+  count: number
+  last_error: string | null
+  blocked: boolean
+  blocked_until: string | null
+  cooldown_remaining_s: number
+  progress: CapitalFlowProgress
+  throttle: {
+    interval_s: number
+    batch_size: number
+    batch_sleep_s: number
+    batch_gap_s: number
+    max_symbols: number
+    cooldown_s: number
+  }
+  state: {
+    manual: { date: string | null; lmt: number | null; done: number; complete: boolean }
+    auto: { date: string | null; lmt: number | null; done: number; complete: boolean }
+  }
+  coverage: CapitalFlowCoverage
+}
+
+export interface CapitalFlowTriggerResult extends CapitalFlowStatus {
+  started: boolean
+  reason?: string
+  complete?: boolean
+  cancelled?: boolean
+}
+
+export interface ShareUnlockStatus {
+  syncing: boolean
+  last_sync: string | null
+  rows: number
+  last_error: string | null
+}
+
+export interface ShareUnlockOverview {
+  available: boolean
+  rows: number
+  symbols: number
+  active_today: number
+  active_rows?: number
+  meta: {
+    coverage_start?: string | null
+    coverage_end?: string | null
+    free_date_min?: string | null
+    free_date_max?: string | null
+    synced_at?: string | null
+    rows?: number
+    symbols?: number
+  } | null
+  upcoming?: Array<{
+    symbol: string
+    security_name?: string | null
+    free_date?: string | null
+    free_ratio_pct?: number | null
+  }>
+}
+
+export interface F10RiskStatus {
+  state: 'idle' | 'running' | 'succeeded' | 'failed'
+  start: string | null
+  end: string | null
+  months_total: number
+  months_done: number
+  announcements_seen: number
+  events_found: number
+  rows: number
+  started_at: string | null
+  finished_at: string | null
+  message: string
+  error: string | null
+}
+
+export interface F10RiskOverview {
+  available: boolean
+  rows: number
+  symbols: number
+  meta: {
+    coverage_start?: string | null
+    synced_at?: string | null
+    start?: string | null
+    end?: string | null
+    risk_window_days?: number
+    event_count?: number
+  } | null
+  recent: Array<{
+    symbol: string
+    announce_date?: string | null
+    plan_end?: string | null
+    risk_type?: string | null
+    title?: string | null
+  }>
+}
+
 export interface DataStatus {
   daily: TableStats | null
   enriched: TableStats | null
@@ -5984,6 +6576,7 @@ export interface DataStatus {
   adj_factor: TableStats | null
   instruments: InstrumentsStats | null
   financials: { rows: number; tables: Record<string, { rows: number; symbols: number }> } | null
+  ratings: RatingsCoverage | null
   storage: {
     daily_files: number
     daily_size_mb: number
@@ -6003,6 +6596,16 @@ export interface DataStatus {
     etf_instruments_size_mb?: number
     etf_adj_factor_files?: number
     etf_adj_factor_size_mb?: number
+    index_files?: number
+    index_size_mb?: number
+    etf_files?: number
+    etf_size_mb?: number
+    capital_flow_files?: number
+    capital_flow_size_mb?: number
+    ratings_files?: number
+    ratings_size_mb?: number
+    events_files?: number
+    events_size_mb?: number
     minute_files: number
     minute_size_mb: number
     adj_factor_files: number

@@ -149,3 +149,67 @@ def test_index_live_write_without_monitor_rules(monkeypatch) -> None:
 
     assert repo.merge_calls == [("index", ["000001.SH"])]
     assert ("index", True, ["000001.SH"]) in flush_calls
+
+
+def test_partial_index_fetch_merges_previous_index_cache(monkeypatch) -> None:
+    """分片指数拉取部分失败时, 内存指数缓存合并旧值而不是被残缺集合整体替换。"""
+    import app.services.quote_service as qs_module
+    from app.services.quote_service import QuoteService
+
+    qs = QuoteService()
+    qs._repo = None
+    old = qs._build_index_quotes([
+        {"symbol": "000001.SH", "last_price": 3000.0, "prev_close": 2990.0},
+        {"symbol": "399001.SZ", "last_price": 10000.0, "prev_close": 9950.0},
+        {"symbol": "399006.SZ", "last_price": 2000.0, "prev_close": 1990.0},
+    ])
+    qs._index_quotes_cache = old
+    qs._index_symbol_count = old.height
+    monkeypatch.setattr(qs_module, "_persist_last_fetch", lambda ms: None)
+    monkeypatch.setattr(qs, "_update_volume_delta", lambda *a, **k: None)
+    monkeypatch.setattr(qs, "_broadcast_quote_updated", lambda: None)
+
+    qs._process_full_market_records(
+        [{
+            "symbol": "000001.SH", "last_price": 3100.0, "prev_close": 2990.0,
+            "open": 3000.0, "high": 3110.0, "low": 2980.0, "volume": 1000, "amount": 10000.0,
+        }],
+        t0=0.0, now_ts=0.0, replace_index_cache=True, merge_index_cache=True,
+    )
+
+    df = qs.get_index_quotes()
+    assert set(df["symbol"].to_list()) == {"000001.SH", "399001.SZ", "399006.SZ"}
+    assert df.filter(pl.col("symbol") == "000001.SH")["last_price"][0] == 3100.0
+    assert df.filter(pl.col("symbol") == "399001.SZ")["last_price"][0] == 10000.0
+
+
+def test_partial_index_fetch_merges_previous_index_cache(monkeypatch) -> None:
+    """分片指数拉取部分失败时, 内存指数缓存合并旧值而不是被残缺集合整体替换。"""
+    import app.services.quote_service as qs_module
+    from app.services.quote_service import QuoteService
+
+    qs = QuoteService()
+    qs._repo = None
+    old = qs._build_index_quotes([
+        {"symbol": "000001.SH", "last_price": 3000.0, "prev_close": 2990.0},
+        {"symbol": "399001.SZ", "last_price": 10000.0, "prev_close": 9950.0},
+        {"symbol": "399006.SZ", "last_price": 2000.0, "prev_close": 1990.0},
+    ])
+    qs._index_quotes_cache = old
+    qs._index_symbol_count = old.height
+    monkeypatch.setattr(qs_module, "_persist_last_fetch", lambda ms: None)
+    monkeypatch.setattr(qs, "_update_volume_delta", lambda *a, **k: None)
+    monkeypatch.setattr(qs, "_broadcast_quote_updated", lambda: None)
+
+    qs._process_full_market_records(
+        [{
+            "symbol": "000001.SH", "last_price": 3100.0, "prev_close": 2990.0,
+            "open": 3000.0, "high": 3110.0, "low": 2980.0, "volume": 1000, "amount": 10000.0,
+        }],
+        t0=0.0, now_ts=0.0, replace_index_cache=True, merge_index_cache=True,
+    )
+
+    df = qs.get_index_quotes()
+    assert set(df["symbol"].to_list()) == {"000001.SH", "399001.SZ", "399006.SZ"}
+    assert df.filter(pl.col("symbol") == "000001.SH")["last_price"][0] == 3100.0
+    assert df.filter(pl.col("symbol") == "399001.SZ")["last_price"][0] == 10000.0

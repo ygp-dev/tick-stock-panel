@@ -276,7 +276,8 @@ class AuctionScanCollector(ExtCollector):
                 "本地缺少历史日K成交量基准（前5日均量），无法计算竞价量比，请先同步日K数据"
             )
         msg = (
-            f"扫描 {stats.evaluated} 只 (总快照 {stats.total_snapshots}), "
+            f"扫描 {stats.evaluated} 只 (总快照 {stats.total_snapshots}, "
+            f"跳过无效 {stats.skipped_invalid}, 缺基准 {stats.skipped_missing_baseline}), "
             f"命中 {stats.matched} 只 @ {context.target_date.isoformat()}"
         )
         return ExtCollectorResult(
@@ -295,7 +296,7 @@ def build_default_auction_scan_config() -> ExtConfig:
         label="9:25 全市场竞价扫描",
         mode="timeseries",
         description=(
-            "交易日 09:25 竞价终态后扫描全市场 A 股，自动筛出高开 ≥5% 且竞价量比 ≥10 "
+            "交易日 09:26 竞价成交落地后扫描全市场 A 股，自动筛出高开 ≥5% 且竞价量比 ≥10 "
             "的标的并按日落盘积累历史（仅从启用后首次成功扫描开始积累，不补录历史）"
         ),
         fields=[
@@ -306,10 +307,10 @@ def build_default_auction_scan_config() -> ExtConfig:
             url="",
             collector=COLLECTOR_ID,
             enabled=False,
-            schedule_time="09:25",
+            schedule_time="09:26",
             schedule_period="daily",
             schedule_trading_only=True,
-            time_window_start="09:25",
+            time_window_start="09:26",
             time_window_end="09:30",
             timeout_seconds=60,
         ),

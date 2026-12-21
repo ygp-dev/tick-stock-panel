@@ -308,21 +308,37 @@ def inspect_daily_partition(data_dir: Path, table: str, day: date, *, deep: bool
     return None
 
 
+def _announced_weekday_closures() -> frozenset[date]:
+    """本地市场规则包公告的工作日休市日 (与回测共用沪市日历)。
+
+    fuyao 交易日历限频 (HTTP 429) / 不可用时用它兜底, 避免把已公告的
+    节假日当成「是否开市尚未确认」的缺失日长期挂在待核实里无法修复。
+    """
+    try:
+        from app.services.trading_day import announced_weekday_closures
+
+        return announced_weekday_closures()
+    except Exception:  # noqa: BLE001 — 规则包缺失/异常时退回无兜底
+        return frozenset()
+
+
 def _candidate_days(today: date, lookback_days: int) -> list[date]:
     """最近 lookback_days 自然日内、严格早于今天的交易日。
 
     fuyao 交易日历可用时按真实日历过滤 (休市日不进候选, 消除节假日误报 —
     2026 中秋 09-25 休市日曾被当缺失日, realtime_gate 409 死锁);
-    从未取到日历时回退工作日近似 (历史行为)。
+    fuyao 日历不可用但本地规则包有公告休市日时按工作日扣除公告休市;
+    两者都没有才回退纯工作日近似 (历史行为)。
     """
     calendar = _trading_calendar()
+    closures = frozenset() if calendar is not None else _announced_weekday_closures()
     days: list[date] = []
     for offset in range(1, lookback_days + 1):
         d = today - timedelta(days=offset)
         if calendar is not None:
             if d in calendar:
                 days.append(d)
-        elif d.weekday() < 5:
+        elif d.weekday() < 5 and d not in closures:
             days.append(d)
     return sorted(days)
 
@@ -407,9 +423,12 @@ def scan_recent_integrity(
         calendar = _trading_calendar()
         known_days = set().union(*partitions.values())
         # 没有权威日历时, 其他资产的本地分区可以证明当天确实开市;
-        # 其余工作日仅列为待核实, 不拿节假日假缺口反复重拉。
-        weekdays = {window_start + timedelta(days=i) for i in range(lookback_days)
-                    if (window_start + timedelta(days=i)).weekday() < 5}
+        # 本地规则包已公告的休市日直接剔除 (不应列为待核实); 其余工作日
+        # 仅列为待核实, 不拿节假日假缺口反复重拉。
+        weekdays = {
+            window_start + timedelta(days=i) for i in range(lookback_days)
+            if (window_start + timedelta(days=i)).weekday() < 5
+        } - _announced_weekday_closures()
         if calendar:
             unconfirmed = {d for d in weekdays if d < min(calendar) or d > max(calendar)} - known_days
         else:

@@ -29,9 +29,13 @@ node_modules/
 
 # ===== Vite =====
 frontend/dist/
+frontend/dist_*/
 frontend/.vite/
 backend/static/
 backend/app/static/
+
+# ===== 同花顺联动插件交付包 (本地构建产物) =====
+ths-link-*.zip
 
 # ===== IDE =====
 .idea/
@@ -142,3 +146,10 @@ frontend/dist_build/
 analysis_archive/
 
 backend/app/strategy/chip_profile.py
+
+# 本地测试运行产物
+/.pytest_tmp*/
+/backend_pytest*.txt
+/targeted_final*.txt
+/tsc_final.txt
+/vitest_final.txt

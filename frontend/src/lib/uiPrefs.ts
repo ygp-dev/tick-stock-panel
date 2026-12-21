@@ -14,7 +14,9 @@
  * 回填规则 (hydrateUiPrefs): 本地已有值优先保留并上推后端 —— 用户本次会话刚改的
  * 值不能被启动时的旧副本覆盖; 本地缺失的键才用后端值补。首次升级时(后端还没有
  * 任何 ui_prefs) 本地值全部上推, 完成从 localStorage-only 到双写的迁移。
- * 策略池和主题优先恢复已有后端副本，防止旧端口恢复过时设置；本会话的新修改仍优先。
+ * 策略池、主题和页面缩放优先恢复已有后端副本，防止旧端口/旧 localStorage
+ * 恢复过时设置（例如后端已重置缩放为 100%，浏览器缓存仍是 125%）；
+ * 本会话的新修改仍优先，不会被启动时的旧副本覆盖。
  */
 
 const ENDPOINT = '/api/settings/preferences/ui-prefs'
@@ -52,7 +54,7 @@ const SPECS: { ls: string; remote: string; codec: Codec }[] = [
 
 const BY_LS = new Map(SPECS.map(s => [s.ls, s]))
 const BY_REMOTE = new Map(SPECS.map(s => [s.remote, s]))
-const REMOTE_FIRST = new Set(['strategy-pool', 'tf-theme'])
+const REMOTE_FIRST = new Set(['strategy-pool', 'tf-theme', 'tf-page-zoom'])
 
 /** localStorage 原始文本 → 后端标量 */
 function toRemote(spec: { codec: Codec }, raw: string): unknown {
@@ -154,7 +156,7 @@ async function _doHydrate(): Promise<void> {
     for (const spec of SPECS) {
       let local: string | null = null
       try { local = localStorage.getItem(spec.ls) } catch { /* ignore */ }
-      // 旧端口可能留有过时的策略池/主题；恢复后端副本，但保留本会话的新修改。
+      // 旧端口/localStorage 可能留有过时的策略池/主题/缩放；恢复后端副本，但保留本会话的新修改。
       if (REMOTE_FIRST.has(spec.ls) && spec.remote in remote
         && !locallyChanged.has(spec.ls) && local === before.get(spec.ls)) {
         try { localStorage.setItem(spec.ls, toLocal(spec, remote[spec.remote])) } catch { /* ignore */ }

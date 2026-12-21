@@ -1336,6 +1336,8 @@ class MonitorRuleEngine:
                         fund_names, event_names = pit_getter([sid])
                     cap_getter = getattr(self._strategy_engine, "capital_flow_features", None)
                     cap_names = cap_getter([sid]) if callable(cap_getter) else frozenset()
+                    rating_getter = getattr(self._strategy_engine, "rating_features", None)
+                    rating_names = rating_getter([sid]) if callable(rating_getter) else frozenset()
                     if fund_names:
                         from app.backtest.fundamentals import (
                             load_fundamental_snapshot, attach_fundamental_factors,
@@ -1355,6 +1357,12 @@ class MonitorRuleEngine:
                         panel = attach_capital_flow_factors(
                             panel, load_capital_flow_snapshot(self._data_dir), list(cap_names),
                         )
+                    if rating_names:
+                        from app.backtest.ratings import (
+                            load_rating_snapshot, attach_rating_factors,
+                        )
+                        snap, cov = load_rating_snapshot(self._data_dir)
+                        panel = attach_rating_factors(panel, snap, list(rating_names), cov)
                 except Exception as exc:  # noqa: BLE001 — 挂列失败不应拖垮监控
                     logger.debug("策略 %s 点时列挂载跳过: %s", sid, exc)
                 current_context = StrategyDataContext(

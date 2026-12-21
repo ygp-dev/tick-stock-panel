@@ -178,7 +178,7 @@ def test_composite_portfolio_respects_parents_fused_score_order(composite_setup,
     strategy_id = "custom_e2e_blend"
     service.strategy_engine.get(strategy_id).meta["descending"] = descending
 
-    def daily_scores(children, market, *args):
+    def daily_scores(children, market, *args, **kwargs):
         scores = np.broadcast_to(np.array([10., 20., 30.]), market.shape)
         return make_signal_matrix(market.shape, entry=np.ones(market.shape), score=scores)
 

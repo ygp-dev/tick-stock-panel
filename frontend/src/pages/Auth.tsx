@@ -15,6 +15,7 @@ import { useMutation } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { Eye, EyeOff, Loader2, Lock, ShieldCheck, ShieldAlert, Sparkles } from 'lucide-react'
 import { api } from '@/lib/api'
+import { hardRedirectAfterLogin, resolveLoginRedirect } from '@/lib/authRedirect'
 import { Logo } from '@/components/Logo'
 import { cn } from '@/lib/cn'
 
@@ -46,9 +47,8 @@ export function Auth() {
       return api.authLogin(password)
     },
     onSuccess: () => {
-      // 成功: 跳回原页面(或首页)
-      const redirect = new URLSearchParams(window.location.search).get('redirect') || '/'
-      navigate(redirect, { replace: true })
+      // 成功: 整页回跳原页面/首页，让 bootstrap 带着新会话重新注册运行时页面插件。
+      hardRedirectAfterLogin(resolveLoginRedirect(window.location.search))
     },
     onError: (err: any) => {
       const msg = err?.message || (isSetup ? '设置失败' : '登录失败')

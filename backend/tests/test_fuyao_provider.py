@@ -328,6 +328,43 @@ def test_realtime_indices_error_returns_none(monkeypatch):
     assert provider.get_realtime_indices(["000001.SH"]) is None
 
 
+def test_realtime_indices_chunks_large_universe(monkeypatch):
+    """全量指数维表 (599 只) 超过端点 627 上限前必须分片, 不能静默截断。"""
+    class _ChunkClient(_FakeIndexClient):
+        def index_snapshot(self, thscodes):
+            self.calls.append(list(thscodes))
+            return [_row(s) for s in thscodes], 1787542612000
+
+    fake = _ChunkClient()
+    monkeypatch.setattr(fp, "fuyao_client", type("M", (), {"FuyaoClient": lambda **kw: fake}))
+    monkeypatch.setattr(fp, "get_api_key", lambda: "test-key")
+    syms = [f"{i:06d}.SH" for i in range(1200)]
+    records = FuyaoProvider().get_realtime_indices(syms + [syms[0]])
+    assert [len(c) for c in fake.calls] == [500, 500, 200]  # 去重后 1200 只
+    assert len(records) == 1200
+
+
+def test_realtime_indices_partial_failure_keeps_other_parts(monkeypatch):
+    """单片失败不应连坐整轮: 成功分片照常发布, 避免指数缓存整体回退。"""
+    class _PartialClient(_FakeIndexClient):
+        def index_snapshot(self, thscodes):
+            self.calls.append(list(thscodes))
+            if len(self.calls) == 1:
+                raise fc.FuyaoError("扶摇接口错误 code=1002: Unknown thscode")
+            return [_row(s) for s in thscodes], 0
+
+    fake = _PartialClient()
+    monkeypatch.setattr(fp, "fuyao_client", type("M", (), {"FuyaoClient": lambda **kw: fake}))
+    monkeypatch.setattr(fp, "get_api_key", lambda: "test-key")
+    syms = [f"{i:06d}.SH" for i in range(600)]
+    provider = FuyaoProvider()
+    records = provider.get_realtime_indices(syms)
+    assert records is not None
+    assert len(records) == 100
+    # 部分成功需标记, 供 quote_service 合并旧指数缓存而非整体替换
+    assert provider.last_index_partial is True
+
+
 def test_client_requires_api_key():
     with pytest.raises(fc.FuyaoError):
         fc.FuyaoClient(api_key="")

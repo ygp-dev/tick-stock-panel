@@ -742,13 +742,16 @@ def test_candidate_days_excludes_market_holiday(monkeypatch):
 
 
 def test_candidate_days_falls_back_to_weekday_without_calendar(monkeypatch):
-    """未配置 fuyao apikey → 直接降级周几近似 (近似会把节假日误报为缺失日)。"""
+    """未配置 fuyao apikey → 工作日近似 + 本地公告休市日回退。
+
+    2026 中秋 09-25 为公告休市日, 不进候选日 (否则又被误报成缺失日)。
+    """
     fake = SimpleNamespace(is_custom_provider=lambda name: False)
     monkeypatch.setattr(app.data_providers, "custom", fake)
     got = _candidate_days(date(2026, 9, 28), 7)
     assert got == [
         date(2026, 9, 21), date(2026, 9, 22), date(2026, 9, 23),
-        date(2026, 9, 24), date(2026, 9, 25),
+        date(2026, 9, 24),
     ]
 
 

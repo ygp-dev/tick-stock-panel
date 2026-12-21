@@ -128,10 +128,24 @@ async def auth_middleware(request: Request, call_next):
     return JSONResponse(status_code=401, content={"detail": "未登录或会话已过期"})
 
 
+async def api_no_store_middleware(request: Request, call_next):
+    """/api/* 的动态 JSON 一律禁止浏览器/中间代理缓存。
+
+    旧版浏览器或带缓存的客户端（如 Win7 上的旧 Chromium/360）会复用没有
+    Cache-Control 的 GET 响应，导致换了扩展列/重算后的结果仍是旧数据。
+    """
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store, must-revalidate")
+        response.headers.setdefault("Pragma", "no-cache")
+    return response
+
+
 def register_middlewares(app: FastAPI) -> None:
     """按既有顺序挂载性能统计、认证与可选 CORS 中间件。"""
     app.middleware("http")(workload_middleware)
     app.middleware("http")(auth_middleware)
+    app.middleware("http")(api_no_store_middleware)
     if _CORS_ALLOW_ORIGINS:
         app.add_middleware(
             CORSMiddleware,

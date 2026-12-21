@@ -144,7 +144,7 @@ def test_extension_loads_and_seeds_disabled_config_without_history(tmp_path):
     assert cfg.pull is not None
     assert cfg.pull.enabled is False
     assert cfg.pull.collector == auction_scan.COLLECTOR_ID
-    assert cfg.pull.schedule_time == "09:25"
+    assert cfg.pull.schedule_time == "09:26"
     assert cfg.pull.time_window_end == "09:30"
     assert cfg.pull.schedule_trading_only is True
     # 不得预写/伪造任何历史分区

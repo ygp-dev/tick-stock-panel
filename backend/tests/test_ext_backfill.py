@@ -418,3 +418,47 @@ async def test_backfill_404_after_429_retry_counts_as_empty(tmp_path, fake_http,
     assert result["fetched"] == 1 and result["empty"] == 1
     assert result["failed"] == []
     assert fake_http.calls.count(u5) == 2  # 确认重试确实发生
+
+
+async def test_backfill_reports_progress_every_trading_day(tmp_path, fake_http, monkeypatch):
+    """/async 回补的心跳来源: 每个交易日(含跳过/空)都上报一次 (done, total, day)。"""
+    monkeypatch.setattr(ext_pull, "_BACKFILL_DAY_INTERVAL_S", 0)
+    _seed_trading_days(tmp_path, "2026-01-02", "2026-01-05", "2026-01-06")
+    part = tmp_path / "ext_data" / "hot" / "timeseries" / "date=2026-01-02" / "part.parquet"
+    part.parent.mkdir(parents=True)
+    part.write_bytes(b"x")
+    fake_http.responses["https://example.test/rank?date=2026-01-05"] = [_row("A", "2026-01-05")]
+
+    seen: list[tuple[int, int, str]] = []
+    result = await backfill_history(
+        _cfg(), tmp_path, date(2026, 1, 1), date(2026, 1, 9),
+        on_progress=lambda done, total, day: seen.append((done, total, day)),
+    )
+    assert result["total_days"] == 3
+    assert seen == [(0, 3, "2026-01-02"), (1, 3, "2026-01-05"), (2, 3, "2026-01-06")]
+
+
+async def test_backfill_progress_cancel_is_not_swallowed(tmp_path, fake_http, monkeypatch):
+    """job_store.progress 抛 JobCancelledError(BaseException) 时必须穿透逐日异常隔离。"""
+    from app.services.pipeline_jobs import JobCancelledError
+
+    monkeypatch.setattr(ext_pull, "_BACKFILL_DAY_INTERVAL_S", 0)
+    _seed_trading_days(tmp_path, "2026-01-05", "2026-01-06")
+    fake_http.responses["https://example.test/rank?date=2026-01-05"] = [_row("A", "2026-01-05")]
+
+    calls = []
+
+    def on_progress(done, total, day):
+        calls.append(done)
+        if done == 1:
+            raise JobCancelledError("cancelled-job")
+
+    with pytest.raises(JobCancelledError):
+        await backfill_history(
+            _cfg(), tmp_path, date(2026, 1, 5), date(2026, 1, 6),
+            on_progress=on_progress,
+        )
+    assert calls == [0, 1]
+    # 取消后不再请求后续交易日, 无半写分区
+    assert fake_http.calls == ["https://example.test/rank?date=2026-01-05"]
+    assert not (tmp_path / "ext_data/hot/timeseries/date=2026-01-06").exists()

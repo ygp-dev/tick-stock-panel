@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import types
 from contextlib import contextmanager
@@ -29,6 +30,22 @@ from app.services.package_archive import compatibility, read_code_archive
 _ID = re.compile(r"[a-z][a-z0-9_]*(?:[.-][a-z0-9_]+)*\Z")
 _VERSION = re.compile(r"\d+\.\d+\.\d+(?:[a-zA-Z0-9.+-]*)\Z")
 _MODULE = re.compile(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*\Z")
+
+# /api/ext-pages 每次首屏都会调 runtime_pages(); 包内 80 个文件的读取+逐文件
+# 完整性 hash 在 Windows bind mount 上约 2s, 已逼近前端 3s 加载超时。
+# 清单只在安装/切版本(改 state.json)时变化, 故按 (运行版本, state revision) 缓存;
+# 启动期 _prepare() 仍走 _manifest() 做完整 contents hash 校验, 这里只是展示元数据。
+# 缓存键含 root + 运行版本 + state revision, 扩展安装/升级会自动失效;
+# 启动期 _prepare() 仍走 _manifest() 完整 contents hash 校验, 这里只影响展示元数据
+# 与 bundle 路径解析(实际 bundle 内容由 StaticFiles 读盘, 不经缓存)。
+# 60s 会留下「空闲一分钟后首访重读 80 文件 ~3s」的空窗, 正好撞前端 3s 加载超时。
+_RUNTIME_PAGES_TTL_S = 3600.0
+_RUNTIME_PAGES_CACHE: dict[tuple[Any, ...], tuple[float, list[PagePackMeta]]] = {}
+_RUNTIME_PAGES_LOCK = threading.Lock()
+# runtime_pages() 与 bundle 分发共用一份已校验清单, 否则 55KB 的 bundle.js
+# 每次也要重读 80 个包文件 (~2s), 会撞上前端动态 import 的 3s 超时。
+_RUNTIME_MANIFEST_CACHE: dict[tuple[Any, ...], tuple[float, tuple[dict, dict[str, bytes]]]] = {}
+_RUNTIME_MANIFEST_LOCK = threading.Lock()
 
 
 class _StateChangedError(RuntimeError):
@@ -132,6 +149,20 @@ class ExtensionPackageStore:
     @staticmethod
     def _revision(state: dict | None) -> str:
         return _hash(json.dumps(state, sort_keys=True).encode())
+
+    def _runtime_dir_sig(self, extension_id: str, version: str) -> tuple:
+        """版本目录文件指纹: 同版本目录内容被替换时使运行时清单/页面缓存失效。"""
+        try:
+            base = self._version_dir(extension_id, version)
+            entries: list[tuple[str, int, int]] = []
+            for path in sorted(base.rglob("*")):
+                if not path.is_file() or path.suffix == ".pyc" or "__pycache__" in path.parts:
+                    continue
+                st = path.stat()
+                entries.append((path.relative_to(base).as_posix(), st.st_size, st.st_mtime_ns))
+            return tuple(entries)
+        except (OSError, ValueError):
+            return ()
 
     def inspect(self, data: bytes) -> dict:
         files = read_code_archive(data, frontend=True)
@@ -287,11 +318,58 @@ class ExtensionPackageStore:
                 result.append({"id": extension_id, "name": extension_id, "status": "安装记录损坏", "error": "扩展记录或文件损坏，未加载", "enabled": False})
         return result
 
+    def _runtime_manifest(
+        self, extension_id: str, version: str, state: dict
+    ) -> tuple[dict, dict[str, bytes]]:
+        key = (
+            str(self.root), extension_id, version,
+            self._revision(state), self._runtime_dir_sig(extension_id, version),
+        )
+        now = time.time()
+        hit = _RUNTIME_MANIFEST_CACHE.get(key)
+        if hit and now - hit[0] < _RUNTIME_PAGES_TTL_S:
+            return hit[1]
+        with _RUNTIME_MANIFEST_LOCK:
+            hit = _RUNTIME_MANIFEST_CACHE.get(key)
+            if hit and now - hit[0] < _RUNTIME_PAGES_TTL_S:
+                return hit[1]
+            result = self._manifest(extension_id, version, state)
+            if len(_RUNTIME_MANIFEST_CACHE) > 32:
+                _RUNTIME_MANIFEST_CACHE.clear()
+            _RUNTIME_MANIFEST_CACHE[key] = (time.time(), result)
+            return result
+
     def runtime_pages(self, running: dict[str, str]) -> list[PagePackMeta]:
-        pages = []
-        for extension_id, version in running.items():
+        states: dict[str, dict] = {}
+        cache_key: tuple[Any, ...] = (str(self.root),)
+        for extension_id, version in sorted(running.items()):
             try:
-                doc, files = self._manifest(extension_id, version, self._state(extension_id))
+                state = self._state(extension_id)
+            except (ValueError, OSError, json.JSONDecodeError):
+                state = None
+            states[extension_id] = state or {}
+            cache_key += (
+                extension_id, version,
+                self._revision(state) if state else "",
+                self._runtime_dir_sig(extension_id, version),
+            )
+        now = time.time()
+        hit = _RUNTIME_PAGES_CACHE.get(cache_key)
+        if hit and now - hit[0] < _RUNTIME_PAGES_TTL_S:
+            return list(hit[1])
+        with _RUNTIME_PAGES_LOCK:
+            hit = _RUNTIME_PAGES_CACHE.get(cache_key)
+            if hit and now - hit[0] < _RUNTIME_PAGES_TTL_S:
+                return list(hit[1])
+            return self._runtime_pages_cold(running, states, cache_key)
+
+    def _runtime_pages_cold(
+        self, running: dict[str, str], states: dict[str, dict], cache_key: tuple[Any, ...]
+    ) -> list[PagePackMeta]:
+        pages = []
+        for extension_id, version in sorted(running.items()):
+            try:
+                doc, files = self._runtime_manifest(extension_id, version, states[extension_id])
                 if doc.get("frontend"):
                     payload = files[doc["frontend"]]
                     pages.append(PagePackMeta(
@@ -300,14 +378,17 @@ class ExtensionPackageStore:
                     ))
             except (ValueError, OSError, KeyError, TypeError, yaml.YAMLError):
                 continue
-        return pages
+        if len(_RUNTIME_PAGES_CACHE) > 32:
+            _RUNTIME_PAGES_CACHE.clear()
+        _RUNTIME_PAGES_CACHE[cache_key] = (time.time(), pages)
+        return list(pages)
 
     def runtime_bundle(self, pack_id: str, running: dict[str, str]) -> Path | None:
         extension_id = pack_id.removeprefix("package:")
         version = running.get(extension_id)
         if not pack_id.startswith("package:") or not version:
             return None
-        doc, _ = self._manifest(extension_id, version, self._state(extension_id))
+        doc, _ = self._runtime_manifest(extension_id, version, self._state(extension_id) or {})
         return self._version_dir(extension_id, version) / doc["frontend"] if doc.get("frontend") else None
 
 

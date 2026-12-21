@@ -137,7 +137,13 @@ class CoreMarketAccess:
         if not parquet_files:
             return {}
         try:
-            lf = pl.scan_parquet([str(p) for p in parquet_files])
+            # 日K分区可能存在列顺序/额外列/volumne dtype 漂移 (历史分区 Int64,
+            # 新分区 Float64), 必须忽略额外列并允许整型→浮点安全转换, 否则整表扫描失败。
+            lf = pl.scan_parquet(
+                [str(p) for p in parquet_files],
+                extra_columns="ignore",
+                cast_options=pl.ScanCastOptions(integer_cast="allow-float"),
+            )
             df = (
                 lf.select(["symbol", "date", "volume"])
                 .with_columns(

@@ -1471,6 +1471,42 @@ def sync_batch(
     return resp
 
 
+@router.post("/sync_batch/async")
+def sync_batch_async(
+    request: Request,
+    symbols: list[str],
+    days: int = Query(250, ge=10, le=2000),
+):
+    """异步批量日K同步, 返回 job_id (轮询 /api/pipeline/jobs/{id})。
+
+    执行体与 /sync_batch 一致; 分块上报进度, 与主管道共享重任务槽。
+    """
+    from app.services.sync_job_runner import start_sync_job
+
+    repo = request.app.state.repo
+    capset = request.app.state.capabilities
+
+    def operation(progress):
+        zero: list[str] = []
+        failed: list[str] = []
+
+        def on_chunk_done(current: int, total: int) -> None:
+            denom = max(1, total)
+            progress("sync_daily", int(95 * current / denom), f"日K {current}/{total}",
+                     stage_pct=int(100 * current / denom), skip_log=True)
+
+        n = kline_sync.sync_and_persist_daily_batch(
+            symbols, repo, capset, count=days, zero_row_out=zero,
+            failed_out=failed, on_chunk_done=on_chunk_done,
+        )
+        progress("done", 100, f"写入 {n} 行")
+        return {"symbols": symbols, "rows_written": n,
+                "zero_row_symbols": zero, "failed_symbols": failed}
+
+    return start_sync_job(request, operation=operation, pause_quotes=True,
+                          refresh_repo_cache=True, label="kline-batch")
+
+
 @router.post("/refresh_views")
 def refresh_views(request: Request):
     """刷新所有 DuckDB 视图(解决视图状态不一致问题)。"""

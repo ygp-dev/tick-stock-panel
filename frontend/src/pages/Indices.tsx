@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Activity, Loader2, Lock, RefreshCw } from 'lucide-react'
 import { api, type IndexInstrument, type KlineRow, type MinuteKlineRow } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { useCapabilities } from '@/lib/useSharedQueries'
+import { useAsyncSyncJob } from '@/lib/useAsyncSyncJob'
+import { toast } from '@/components/Toast'
 import type { OHLC } from '@/lib/chart-types'
 import { PageHeader } from '@/components/PageHeader'
 import { LightweightDaily } from '@/components/charts/LightweightDaily'
@@ -64,7 +66,6 @@ const PINNED_INDEXES = [
 ]
 
 export function Indices() {
-  const qc = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const symbolParam = searchParams.get('symbol') ?? ''
   const [selected, setSelected] = useState<string>(symbolParam)
@@ -111,11 +112,10 @@ export function Indices() {
     enabled: !!selectedSymbol && !!selectedDate && hasMinuteCap,
   })
 
-  const syncDaily = useMutation({
-    mutationFn: () => api.syncIndexDaily(365),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: QK.indexQuotes })
-      qc.invalidateQueries({ queryKey: ['index-daily'] })
+  const syncDaily = useAsyncSyncJob({
+    onDone: (job) => {
+      daily.refetch()
+      if (job.status === 'failed') toast(`同步失败: ${job.error ?? '未知错误'}`, 'error')
     },
   })
 
@@ -182,13 +182,16 @@ export function Indices() {
         right={
           <button
             type="button"
-            onClick={() => syncDaily.mutate()}
-            disabled={syncDaily.isPending}
-            aria-busy={syncDaily.isPending}
+            onClick={() => {
+              void syncDaily.launch(() => api.syncIndexDailyAsync(365))
+                .catch(e => toast(e?.message || '启动同步失败', 'error'))
+            }}
+            disabled={syncDaily.isRunning || syncDaily.launching}
+            aria-busy={syncDaily.isRunning || syncDaily.launching}
             className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-btn bg-accent px-2.5 text-xs font-medium text-white transition-colors hover:bg-accent/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 [@media(pointer:coarse)]:min-h-9"
           >
-            {syncDaily.isPending ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> : <RefreshCw aria-hidden="true" className="size-3.5" />}
-            同步指数日K
+            {syncDaily.isRunning || syncDaily.launching ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> : <RefreshCw aria-hidden="true" className="size-3.5" />}
+            {syncDaily.isRunning ? `同步中 ${syncDaily.job?.progress ?? 0}%` : '同步指数日K'}
           </button>
         }
       />

@@ -13,6 +13,7 @@ import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import type { NavItem } from '@/lib/listNav'
 import { SettingsModal } from '@/components/data/SettingsModal'
 import { useAdjFactorSyncGate } from '@/components/AdjFactorSyncGate'
+import { useAsyncSyncJob } from '@/lib/useAsyncSyncJob'
 import { STAGE_LABELS } from '@/components/data/ActiveJobCard'
 import { scoreColor, quoteAge } from '@/components/dashboard/shared'
 import { DashboardGrid } from '@/components/dashboard/DashboardGrid'
@@ -38,7 +39,6 @@ export function Dashboard() {
   const qc = useQueryClient()
   const extensionPaths = useMemo(() => new Set<string>(getFrontendExtensionRoutes().map(route => route.path)), [])
   const [selectedDate, setSelectedDate] = useState<string | undefined>()
-  const [manualFetching, setManualFetching] = useState(false)
   const [previewStock, setPreviewStock] = useState<{
     symbol: string
     name?: string
@@ -164,14 +164,17 @@ export function Dashboard() {
     }).catch(() => { /* 查询失败不阻塞, 用户仍可手动点击获取 */ })
   }, [hasNoData, fetchJobId])
 
-  // 手动刷新: 先重建后端 Polars 缓存(解决跨天残留), 再重新拉看板数据
+  // 手动刷新: 异步任务重建后端 Polars 缓存(解决跨天残留), 完成/失败后重拉看板数据
+  const cacheJob = useAsyncSyncJob({
+    onDone: () => {
+      qc.invalidateQueries({ queryKey: ['overview-market'] })
+      overview.refetch()
+    },
+  })
+  const manualFetching = cacheJob.isRunning || cacheJob.launching
   const handleRefresh = () => {
-    setManualFetching(true)
-    api.refreshCache()
-      .then(() => qc.invalidateQueries({ queryKey: ['overview-market'] }))
-      .finally(() => {
-        overview.refetch().finally(() => setManualFetching(false))
-      })
+    void cacheJob.launch(() => api.refreshCacheAsync())
+      .catch(e => console.warn('启动缓存重建失败', e))
   }
 
   if (overview.isLoading && !data) {

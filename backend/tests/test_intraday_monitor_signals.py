@@ -150,6 +150,8 @@ def test_intraday_rule_rejects_non_symbol_scope():
 
 def test_intraday_support_uses_capability_limits(monkeypatch):
     monkeypatch.setattr("app.services.preferences.get_minute_data_provider", lambda: "tickflow")
+    # 隔离本机持久化的分钟源偏好 (可能是自定义源), 否则会被识别为 unavailable:<源>
+    monkeypatch.setattr("app.services.kline_sync._selected_minute_provider_name", lambda: "tickflow")
     capset = CapabilitySet({Cap.KLINE_MINUTE_BATCH: CapabilityLimits(batch=25, rpm=30)})
     support = intraday_monitor_support(capset)
     assert support["available"] is True
@@ -162,6 +164,7 @@ def test_intraday_support_uses_capability_limits(monkeypatch):
 
 def test_intraday_batch_provider_is_normalized_without_network(monkeypatch):
     monkeypatch.setattr("app.services.preferences.get_minute_data_provider", lambda: "tickflow")
+    monkeypatch.setattr("app.services.kline_sync._selected_minute_provider_name", lambda: "tickflow")
 
     class FakeKlines:
         def intraday_batch(self, symbols, count, as_dataframe, show_progress, batch_size):

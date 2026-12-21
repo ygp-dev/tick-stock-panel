@@ -281,7 +281,9 @@ export function filterTopics<T extends Record<string, any>>(
   return rows.filter(r => active.some(t => rowMatchesTopic(r, t)))
 }
 
-/** 选中的题材需要哪些扩展列 (按需并入 ext_columns)。 */
+/** 选中的题材需要哪些扩展列 (按需并入 ext_columns)。
+ *  清单尚未加载或勾选的 id 暂时匹配不到题材时无法判断具体字段，返回两列都需请求，
+ *  否则首屏恢复的题材过滤在话题清单到达前会把结果行滤空。 */
 function topicRequiredExtColumns(
   f: ScreenerFilter,
   topicGroups?: readonly TopicGroup[],
@@ -289,14 +291,17 @@ function topicRequiredExtColumns(
   const need = { concept: false, industry: false }
   if (!f.topics || f.topics.length === 0) return need
   const byId = new Map((topicGroups ?? []).map(t => [t.id, t]))
+  let resolved = 0
   for (const id of f.topics) {
     const topic = byId.get(id)
     if (!topic) continue
+    resolved++
     for (const tok of topic.tokens ?? []) {
       if (tok.field === 'concept') need.concept = true
       else need.industry = true
     }
   }
+  if (resolved === 0) return { concept: true, industry: true }
   return need
 }
 
@@ -702,6 +707,8 @@ export function FilterPanel({
 
   const clearTopics = () => onChange({ ...value, topics: [] })
 
+  const selectAllTopics = () => onChange({ ...value, topics: allTopicIds(topicGroups) })
+
   const addCondition = () => {
     const field = defaultNewField(groups)
     const isStr = isStringConditionField(field, extTables)
@@ -851,15 +858,26 @@ export function FilterPanel({
               )}
               <span className="text-muted">（勾选任一即入选，多选为“或”）</span>
             </button>
-            {(value.topics?.length ?? 0) > 0 && (
-              <button
-                type="button"
-                onClick={clearTopics}
-                className="text-[10px] text-muted hover:text-danger transition-colors cursor-pointer"
-              >
-                清空题材
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              {allTopicIds(topicGroups).some(id => !(value.topics ?? []).includes(id)) && (
+                <button
+                  type="button"
+                  onClick={selectAllTopics}
+                  className="text-[10px] text-muted hover:text-accent transition-colors cursor-pointer"
+                >
+                  全选题材
+                </button>
+              )}
+              {(value.topics?.length ?? 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={clearTopics}
+                  className="text-[10px] text-muted hover:text-danger transition-colors cursor-pointer"
+                >
+                  清空题材
+                </button>
+              )}
+            </div>
           </div>
           {topicsOpen && (
             <div className="flex flex-wrap gap-1 px-2.5 pb-2.5">

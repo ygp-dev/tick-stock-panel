@@ -612,13 +612,24 @@ class ScreenerService:
             ext_column_name("ext_gn_ths", "所属概念"),
         }
 
-        if not fundamental_names and not event_names and not capital_names and not sector_names:
+        # 研报评级 (点时快照, publish_date T+1 生效), 独立于资金流的第四类点时列。
+        getter_rating = getattr(engine, "rating_features", None)
+        rating_names: frozenset[str] = frozenset()
+        if callable(getter_rating):
+            try:
+                rating_names = getter_rating(strategy_ids)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("rating feature lookup failed: %s", exc)
+
+        if not fundamental_names and not event_names and not capital_names and not rating_names and not sector_names:
             return frames
 
         data_dir = self.repo.store.data_dir
         financials = None
         events = None
         capital = None
+        rating = None
+        rating_coverage = None
         if fundamental_names:
             from app.backtest.fundamentals import load_fundamental_snapshot
 
@@ -631,6 +642,10 @@ class ScreenerService:
             from app.backtest.capital_flow import load_capital_flow_snapshot
 
             capital = load_capital_flow_snapshot(data_dir)
+        if rating_names:
+            from app.backtest.ratings import load_rating_snapshot
+
+            rating, rating_coverage = load_rating_snapshot(data_dir)
 
         out = []
         for frame in frames:
@@ -660,6 +675,13 @@ class ScreenerService:
                 from app.backtest.capital_flow import attach_capital_flow_factors
 
                 frame = attach_capital_flow_factors(frame, capital, missing_capital)
+            missing_rating = [
+                name for name in sorted(rating_names) if name not in frame.columns
+            ]
+            if missing_rating:
+                from app.backtest.ratings import attach_rating_factors
+
+                frame = attach_rating_factors(frame, rating, missing_rating, rating_coverage)
             if (
                 sector_names
                 and "date" in frame.columns

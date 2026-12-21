@@ -951,17 +951,26 @@ class QuoteService:
                     # get_realtime_indices(symbols) 用独立端点补拉 (如 fuyao 指数快照);
                     # 未实现的源指数缓存为空, 由日K兜底接管。
                     replace_index_cache = True
+                    merge_index_cache = False
                     fetch_indices = getattr(provider, "get_realtime_indices", None)
                     if callable(fetch_indices):
                         # 偏离值基准指数 (科创50/创业板综指等) 一并拉取, 供盘中
                         # attach_deviation_columns_today 实时外推; 展示层仍按核心
                         # 四只过滤, 多拉的指数不进侧栏。
                         from app.indicators.pipeline import BENCHMARK_INDEX_SYMBOLS
+                        # 指数日K分区由实时快照覆写当日行。若只拉订阅/核心指数,
+                        # 当日分区会被压到几只 (TickFlow 免费接口 SSL 失败时曾只剩
+                        # 8 只核心指数), 因此把本地指数维表全量并入 wanted,
+                        # 由扶摇指数端点一次覆盖全部指数。端点上限由插件分片处理。
+                        all_index_symbols = (
+                            set(self._repo.get_index_symbol_set()) if self._repo else set()
+                        )
                         wanted = sorted(
                             set(CORE_INDEX_SYMBOLS)
                             | BENCHMARK_INDEX_SYMBOLS
                             | self._collect_monitor_index_symbols()
                             | demand["index"]
+                            | all_index_symbols
                         )
                         try:
                             fetched_indices = fetch_indices(wanted)
@@ -969,6 +978,10 @@ class QuoteService:
                                 replace_index_cache = False
                             else:
                                 records = records + fetched_indices
+                                # 分片部分失败: 已成功的分片照常发布, 但未成功的指数
+                                # 保留上轮缓存, 不用残缺集合整体替换内存指数缓存。
+                                if getattr(provider, "last_index_partial", False):
+                                    merge_index_cache = True
                         except Exception as e:  # noqa: BLE001
                             logger.warning("自定义源指数行情拉取失败: %s", e)
                             replace_index_cache = False
@@ -983,6 +996,7 @@ class QuoteService:
                     t0=t0,
                     now_ts=now_ts,
                     replace_index_cache=replace_index_cache,
+                    merge_index_cache=merge_index_cache,
                     final_boundary_ms=final_boundary_ms,
                     **({"partial_assets": partial_assets} if partial_assets else {}),
                 )
@@ -1129,6 +1143,7 @@ class QuoteService:
         t0: float,
         now_ts: float,
         replace_index_cache: bool = True,
+        merge_index_cache: bool = False,
         final_boundary_ms: int | None = None,
         partial_assets: set[str] | None = None,
     ) -> tuple[pl.DataFrame, pl.DataFrame | None] | None:
@@ -1183,8 +1198,28 @@ class QuoteService:
             self._symbol_count = len(stock_records)
             self._etf_symbol_count = len(etf_records)
             if replace_index_cache:
-                self._index_symbol_count = len(index_records)
-                self._index_quotes_cache = self._build_index_quotes(index_records)
+                if (
+                    merge_index_cache
+                    and self._index_quotes_cache is not None
+                    and not self._index_quotes_cache.is_empty()
+                    and "symbol" in self._index_quotes_cache.columns
+                ):
+                    fresh = self._build_index_quotes(index_records)
+                    if not fresh.is_empty() and "symbol" in fresh.columns:
+                        stale = self._index_quotes_cache.filter(
+                            ~pl.col("symbol").is_in(fresh["symbol"].to_list())
+                        )
+                        merged = (
+                            pl.concat([stale, fresh], how="diagonal_relaxed")
+                            if not stale.is_empty() else fresh
+                        )
+                        self._index_quotes_cache = merged
+                        self._index_symbol_count = merged.height
+                    else:
+                        self._index_symbol_count = len(index_records)
+                else:
+                    self._index_quotes_cache = self._build_index_quotes(index_records)
+                    self._index_symbol_count = len(index_records)
             else:
                 logger.info("指数本轮获取失败,沿用上轮缓存: %d 只", self._index_symbol_count)
 

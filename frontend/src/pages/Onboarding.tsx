@@ -42,7 +42,7 @@ const BRAND = '#8B5CF6'
 const HIGHLIGHTS = [
   { icon: LineChart,   title: '看板与自选', desc: '市场全景看板、涨跌分布、情绪雷达,自定义自选列表', tint: 'text-accent' },
   { icon: ScanSearch,  title: '策略研究',   desc: '自行创建或导入策略,按自定义规则筛选标的', tint: 'text-bull' },
-  { icon: TrendingUp,  title: '个股分析',   desc: 'AI 四维分析个股,关键价位、技术形态一目了然', tint: 'text-warning' },
+  { icon: TrendingUp,  title: '个股分析',   desc: 'AI 四维分析个股,核心财务亮点、估值与市场情绪、风险看点一目了然', tint: 'text-warning' },
   { icon: Flame,       title: '连板梯队',   desc: '涨停梯队、封板强度、炸板监控,情绪温度计', tint: 'text-warning' },
   { icon: Landmark,    title: '概念行业',   desc: '概念板块、行业维度的资金流向与热度排名', tint: 'text-accent' },
   { icon: FileText,    title: '财务概况',   desc: 'AI 解读财报,利润、资负、现金流、核心指标', tint: 'text-bear' },

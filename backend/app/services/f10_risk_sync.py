@@ -22,7 +22,7 @@ import json
 import logging
 import threading
 import time
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -241,7 +241,9 @@ def _merge_and_write(data_dir: Path, events: list[dict], start: date, end: date)
     if meta_path.is_file():
         try:
             old_meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            cov = str(old_meta.get("coverage_start") or start)
+            old_cov = old_meta.get("coverage_start")
+            if old_cov and str(old_cov) < cov:
+                cov = str(old_cov)
         except (OSError, ValueError):
             pass
     meta = {
@@ -298,3 +300,75 @@ def start_background(data_dir: Path, start: date, end: date) -> dict:
     _WORKER = threading.Thread(target=_run, args=(data_dir, start, end), daemon=True, name="f10-risk-sync")
     _WORKER.start()
     return status()
+
+
+# 自动调度: 每个交易日 15:50 增量刷新最近 90 天公告窗口 (距上次成功不足 20h 跳过)。
+_AUTO_HOUR = 15
+_AUTO_MINUTE = 50
+_AUTO_MIN_INTERVAL = timedelta(hours=20)
+_AUTO_LOOKBACK_DAYS = 90
+_CN_TZ = timezone(timedelta(hours=8))
+
+
+class F10RiskScheduler:
+    """每日自动同步最近窗口 + 手动触发; 启动后若数据过期先补跑一次。"""
+
+    def __init__(self) -> None:
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._data_dir: Path | None = None
+
+    def start(self, data_dir: Path) -> None:
+        self._data_dir = data_dir
+        self._stop.clear()
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._loop, name="f10-risk-auto", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _needs_sync(self) -> bool:
+        if self._data_dir is None:
+            return False
+        root = dataset_dir(self._data_dir)
+        if not (root / "part.parquet").is_file():
+            return True
+        meta_path = root / "meta.json"
+        if not meta_path.is_file():
+            return True
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            last = datetime.fromisoformat(str(meta.get("synced_at") or ""))
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=UTC)
+            return datetime.now(UTC) - last >= _AUTO_MIN_INTERVAL
+        except (OSError, ValueError, TypeError):
+            return True
+
+    def _trigger_incremental(self) -> None:
+        if self._data_dir is None or is_running():
+            return
+        today = datetime.now(_CN_TZ).date()
+        start_background(self._data_dir, today - timedelta(days=_AUTO_LOOKBACK_DAYS), today)
+
+    def _loop(self) -> None:
+        if self._stop.wait(8):
+            return
+        try:
+            if self._needs_sync():
+                self._trigger_incremental()
+        except Exception:  # noqa: BLE001
+            logger.exception("F10 风险自动补跑失败")
+        while not self._stop.wait(60):
+            now = datetime.now(_CN_TZ)
+            if now.hour == _AUTO_HOUR and _AUTO_MINUTE <= now.minute < _AUTO_MINUTE + 10:
+                try:
+                    if self._needs_sync():
+                        self._trigger_incremental()
+                except Exception:  # noqa: BLE001
+                    logger.exception("F10 风险自动同步触发失败")
+
+
+f10_risk_scheduler = F10RiskScheduler()

@@ -353,6 +353,8 @@ class FuyaoProvider:
         self._client: FuyaoClient | None = None
         self._dump_memo: dict[str, pl.DataFrame] = {}
         self._dump_path_memo: dict[str, Path] = {}
+        # 最近一次 get_realtime_indices 是否存在分片失败 (部分成功时供上层合并旧缓存)
+        self.last_index_partial = False
 
     def close(self) -> None:  # loader.load_all 重建注册表时会对每个 provider 调 close
         if self._client is not None:
@@ -481,14 +483,36 @@ class FuyaoProvider:
         无北交所 (未知代码会整批 1002 连坐, .BJ 直接跳过)。失败返回 None,
         让上层与“成功但无数据”的空列表区分, 保留上轮有效指数缓存。
         """
-        wanted = [s for s in symbols if s and not s.upper().endswith(".BJ")]
+        self.last_index_partial = False
+        wanted: list[str] = []
+        seen: set[str] = set()
+        for s in symbols:
+            if s and not s.upper().endswith(".BJ") and s not in seen:
+                seen.add(s)
+                wanted.append(s)
         if not wanted:
             return []
-        try:
-            rows, server_ts = self._get_client().index_snapshot(wanted)
-        except FuyaoError as e:
-            logger.warning("扶摇指数行情拉取失败: %s", e)
+        # 端点单次最多 627 个 thscode; 全量指数维表 (599 只) 叠加监控/基准指数后
+        # 可能越界, 静默截断会漏指数。按 500 分片拉取并合并, 单片失败不连坐其他片。
+        rows: list[dict] = []
+        server_ts = 0
+        failed_parts = 0
+        client = self._get_client()
+        for i in range(0, len(wanted), 500):
+            part = wanted[i:i + 500]
+            try:
+                part_rows, part_ts = client.index_snapshot(part)
+            except FuyaoError as e:
+                failed_parts += 1
+                logger.warning("扶摇指数行情分片拉取失败 (%d 只): %s", len(part), e)
+                continue
+            rows.extend(part_rows)
+            server_ts = max(server_ts, part_ts or 0)
+        if failed_parts and not rows:
+            self.last_index_partial = True
+            logger.warning("扶摇指数行情全部分片失败, 保留上轮指数缓存")
             return None
+        self.last_index_partial = bool(failed_parts)
 
         fetched_ms = server_ts or int(time.time() * 1000)
         records = []
@@ -496,7 +520,8 @@ class FuyaoProvider:
             rec = _map_snapshot_row(row, fetched_ms, volume_to_hand=False)
             if rec is not None:
                 records.append(rec)
-        logger.info("扶摇指数行情拉取完成: %d 条(请求 %d 只)", len(records), len(wanted))
+        logger.info("扶摇指数行情拉取完成: %d 条(请求 %d 只, 失败分片 %d)",
+                    len(records), len(wanted), failed_parts)
         return records
 
     # ---- daily ----

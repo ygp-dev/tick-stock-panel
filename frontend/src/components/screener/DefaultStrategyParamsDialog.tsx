@@ -27,13 +27,20 @@ export const BUILTIN_DEFAULT_BASIC_FILTER: DefaultStrategyBasicFilter = {
   boards: ['沪主板', '深主板', '创业板', '科创板'],
   // 选后审: 开关默认全关 (不影响现有结果), 阈值给默认值, 打开开关即按默认值生效
   post_macd_enabled: false,
+  post_volume_window_days: 30,
+  post_red_volume_ratio: 1.0,
+  post_consec_yang_min: 2,
+  post_consec_yang_max: 3,
+  post_near_bias_max: 0.03,
+  post_ma25_far_ratio: 0.90,
+  post_ma25_ma120_band: 0.03,
+  post_macd_fresh_days: 10,
   post_quarter_low_enabled: false, post_quarter_low_max: 0.3,
   post_daily_low_enabled: false, post_daily_low_max: 0.3,
   post_chip_low_enabled: false, post_chip_low_max: 0.3,
   post_chip_single_peak: false,
   post_f10_risk_exclude: false,
   post_interval_gain_enabled: false, post_interval_gain_max: 0.2, post_interval_days: 20,
-  post_turnover_enabled: false, post_turnover_min: 3, post_turnover_max: 15,
   post_main_inflow_positive: false,
   post_stand_firm: false,
 }
@@ -42,13 +49,14 @@ export const BUILTIN_DEFAULT_BASIC_FILTER: DefaultStrategyBasicFilter = {
 export const PARAM_LAYER_KEYS = new Set<keyof DefaultStrategyBasicFilter>([
   'bias_angle_max',
   'post_macd_enabled',
+  'post_volume_window_days', 'post_red_volume_ratio', 'post_consec_yang_min', 'post_consec_yang_max',
+  'post_near_bias_max', 'post_ma25_far_ratio', 'post_ma25_ma120_band', 'post_macd_fresh_days',
   'post_quarter_low_enabled', 'post_quarter_low_max',
   'post_daily_low_enabled', 'post_daily_low_max',
   'post_chip_low_enabled', 'post_chip_low_max',
   'post_chip_single_peak',
   'post_f10_risk_exclude',
   'post_interval_gain_enabled', 'post_interval_gain_max', 'post_interval_days',
-  'post_turnover_enabled', 'post_turnover_min', 'post_turnover_max',
   'post_main_inflow_positive',
   'post_stand_firm',
 ])
@@ -71,11 +79,19 @@ function splitFields(
 export function loadDefaultBasicFilter(): DefaultStrategyBasicFilter {
   const saved = storage.defaultStrategyBasicFilter.get(null)
   // 已下线的字段一律置空/剥除, 避免历史配置里的残留条件继续静默过滤:
-  // ma25_slope_min / ma25_gap_max / price_angle_diff_max (旧价差角度口径)
+  // ma25_slope_min / ma25_gap_max / price_angle_diff_max (旧价差角度口径);
+  // post_turnover_* (选后审换手率) / post_inst_rating_buy (选后审机构评级)。
   const cleaned = saved
     ? { ...BUILTIN_DEFAULT_BASIC_FILTER, ...saved, ma25_gap_max: null, ma25_slope_min: null }
     : { ...BUILTIN_DEFAULT_BASIC_FILTER }
-  delete (cleaned as Record<string, any>).price_angle_diff_max
+  const legacy = cleaned as Record<string, any>
+  delete legacy.price_angle_diff_max
+  delete legacy.post_turnover_enabled
+  delete legacy.post_turnover_min
+  delete legacy.post_turnover_max
+  delete legacy.post_inst_rating_buy
+  // 站稳乖离阈值默认由 5% 收紧为 3%: 历史默认值 0.05 自动迁移到新默认
+  if (saved && saved.post_near_bias_max === 0.05) cleaned.post_near_bias_max = 0.03
   return cleaned
 }
 
@@ -337,15 +353,39 @@ export function DefaultStrategyParamsDialog({ show, onClose, onApplied }: Props)
               <span className="text-[10px] leading-tight text-muted text-right">开关默认全关；打开后按右侧默认阈值生效，可逐项或一键同步到全部策略</span>
             </div>
 
-            <div className="flex items-center gap-1.5" title="DIF > DEA (多头排列) 且 MACD 柱 > 0">
-              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">MACD多头</span>
-              <PostToggle checked={bf.post_macd_enabled} onChange={() => set('post_macd_enabled', !bf.post_macd_enabled)} />
-              <span className="w-3 text-[10px] text-muted/60">{bf.post_macd_enabled ? '开' : '关'}</span>
-              <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">DIF&gt;DEA 且柱&gt;0</span>
-              <ApplyFieldButton label="MACD多头" keys={['post_macd_enabled']} />
+            <div className="rounded-md border border-border/40 bg-base/30 px-2 py-1.5 space-y-1.5"
+              title="第1条选后审 (全部子条件 AND): 近N日红多绿少且红长绿短；连续上升阳线 2~3 根 (超过3根视为不强)；5日均线向上且25日均线不向下；第1根阳线突破关键均线(MA25/MA120)，第2根阳线站稳在突破均线上方 3% 以内(乖离率≤阈值, 突破MA25相对MA25、突破MA120相对MA120)；突破MA25要求MA25/MA120≤远低比，突破MA120要求收盘>MA25且|MA25/MA120−1|≤粘合阈值；MACD近K日内刚金叉且DIF>DEA">
+              <div className="flex items-center gap-1.5">
+                <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">量价形态</span>
+                <PostToggle checked={bf.post_macd_enabled} onChange={() => set('post_macd_enabled', !bf.post_macd_enabled)} />
+                <span className="w-3 text-[10px] text-muted/60">{bf.post_macd_enabled ? '开' : '关'}</span>
+                <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">量能+K线+均线+MACD刚金叉 全部同时满足</span>
+                <ApplyFieldButton label="量价形态" keys={['post_macd_enabled']} />
+              </div>
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 pl-[68px] text-[10px] text-muted">
+                <span>量能</span>
+                <PostNumInput value={bf.post_volume_window_days} onChange={v => set('post_volume_window_days', v)} step={1} width="w-[42px]" title="量能统计交易日数 (默认 30)" />
+                <span>日 红/绿量≥</span>
+                <PostNumInput value={bf.post_red_volume_ratio} onChange={v => set('post_red_volume_ratio', v)} step={0.1} width="w-[46px]" title="阳线均量 / 阴线均量 下限 (默认 1.0)" />
+                <span>连阳</span>
+                <PostNumInput value={bf.post_consec_yang_min} onChange={v => set('post_consec_yang_min', v)} step={1} width="w-[38px]" title="连续上升阳线最少根数 (默认 2)" />
+                <span>~</span>
+                <PostNumInput value={bf.post_consec_yang_max} onChange={v => set('post_consec_yang_max', v)} step={1} width="w-[38px]" title="连续上升阳线最多根数 (默认 3, 超过视为不强)" />
+                <span>根</span>
+                <span>附近≤</span>
+                <PostNumInput value={bf.post_near_bias_max} onChange={v => set('post_near_bias_max', v)} step={0.01} width="w-[50px]" title="站稳日收盘相对被突破均线的乖离率上限 (0.03=3%: 在 MA25 或 MA120 上方附近 3% 以内)" />
+                <span>MA25远低≤</span>
+                <PostNumInput value={bf.post_ma25_far_ratio} onChange={v => set('post_ma25_far_ratio', v)} step={0.01} width="w-[50px]" title="突破MA25时 MA25/MA120 上限 (0.90=低10%)" />
+                <span>粘合≤</span>
+                <PostNumInput value={bf.post_ma25_ma120_band} onChange={v => set('post_ma25_ma120_band', v)} step={0.01} width="w-[50px]" title="突破MA120时 |MA25/MA120-1| 上限 (0.03=3%)" />
+                <span>金叉≤</span>
+                <PostNumInput value={bf.post_macd_fresh_days} onChange={v => set('post_macd_fresh_days', v)} step={1} width="w-[38px]" title="MACD金叉发生在近N个交易日内 (默认 10)" />
+                <span>日</span>
+                <ApplyFieldButton label="形态阈值" keys={['post_volume_window_days', 'post_red_volume_ratio', 'post_consec_yang_min', 'post_consec_yang_max', 'post_near_bias_max', 'post_ma25_far_ratio', 'post_ma25_ma120_band', 'post_macd_fresh_days']} />
+              </div>
             </div>
 
-            <div className="flex items-center gap-1.5" title="现价处于近 60 交易日的价格区间分位 ≤ 阈值 (0~1, 越小越低位)">
+            <div className="flex items-center gap-1.5" title="现价在历史区间内的位置: (close−历史最低收盘)/(历史最高收盘−历史最低收盘) ≤ 阈值。按上市以来全部历史区间(数据起点至信号当日的累计最高/最低收盘价)计算, 无未来数据; 0~1, 越小越低位">
               <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">季K低位</span>
               <PostToggle checked={bf.post_quarter_low_enabled} onChange={() => set('post_quarter_low_enabled', !bf.post_quarter_low_enabled)} />
               <span className="w-3 text-[10px] text-muted/60">{bf.post_quarter_low_enabled ? '开' : '关'}</span>
@@ -355,7 +395,7 @@ export function DefaultStrategyParamsDialog({ show, onClose, onApplied }: Props)
               <ApplyFieldButton label="季K低位" keys={['post_quarter_low_enabled', 'post_quarter_low_max']} />
             </div>
 
-            <div className="flex items-center gap-1.5" title="现价处于近 250 交易日的价格区间分位 ≤ 阈值 (0~1, 越小越低位)">
+            <div className="flex items-center gap-1.5" title="现价在历史区间内的位置: (close−历史最低收盘)/(历史最高收盘−历史最低收盘) ≤ 阈值。按上市以来全部历史区间(数据起点至信号当日的累计最高/最低收盘价)计算, 无未来数据; 0~1, 越小越低位">
               <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">日K低位</span>
               <PostToggle checked={bf.post_daily_low_enabled} onChange={() => set('post_daily_low_enabled', !bf.post_daily_low_enabled)} />
               <span className="w-3 text-[10px] text-muted/60">{bf.post_daily_low_enabled ? '开' : '关'}</span>
@@ -375,11 +415,11 @@ export function DefaultStrategyParamsDialog({ show, onClose, onApplied }: Props)
               <ApplyFieldButton label="筹码低位" keys={['post_chip_low_enabled', 'post_chip_low_max']} />
             </div>
 
-            <div className="flex items-center gap-1.5" title="单峰密集且峰位价 < 平均成本">
+            <div className="flex items-center gap-1.5" title="筹码单峰，顶格峰为红(峰位<=现价)，峰位价 < 平均成本，现价上方无套牢筹码">
               <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">筹码单峰</span>
               <PostToggle checked={bf.post_chip_single_peak} onChange={() => set('post_chip_single_peak', !bf.post_chip_single_peak)} />
               <span className="w-3 text-[10px] text-muted/60">{bf.post_chip_single_peak ? '开' : '关'}</span>
-              <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">单峰且峰位&lt;平均成本</span>
+              <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">单峰红顶格峰&lt;均价 · 上方无套牢</span>
               <ApplyFieldButton label="筹码单峰" keys={['post_chip_single_peak']} />
             </div>
 
@@ -403,32 +443,20 @@ export function DefaultStrategyParamsDialog({ show, onClose, onApplied }: Props)
               <ApplyFieldButton label="区间涨幅" keys={['post_interval_gain_enabled', 'post_interval_gain_max', 'post_interval_days']} />
             </div>
 
-            <div className="flex items-center gap-1.5" title="当日换手率落在 [下限, 上限] 百分数区间 (默认 3~15%)">
-              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">换手率</span>
-              <PostToggle checked={bf.post_turnover_enabled} onChange={() => set('post_turnover_enabled', !bf.post_turnover_enabled)} />
-              <span className="w-3 text-[10px] text-muted/60">{bf.post_turnover_enabled ? '开' : '关'}</span>
-              <PostNumInput value={bf.post_turnover_min} onChange={v => set('post_turnover_min', v)} step={1} width="w-[56px]" title="换手率下限 (%)" />
-              <span className="text-[10px] text-muted">~</span>
-              <PostNumInput value={bf.post_turnover_max} onChange={v => set('post_turnover_max', v)} step={1} width="w-[56px]" title="换手率上限 (%)" />
-              <span className="text-[10px] text-muted">%</span>
-              <span className="flex-1" />
-              <ApplyFieldButton label="选后审换手率" keys={['post_turnover_enabled', 'post_turnover_min', 'post_turnover_max']} />
-            </div>
-
-            <div className="flex items-center gap-1.5" title="主力净流入 > 0 (近似外盘 > 内盘; 依赖资金流数据覆盖)">
+            <div className="flex items-center gap-1.5" title="主力净流入 > 0: 当日主力资金(超大单+大单)净买入额为正, 近似外盘>内盘。依赖资金流数据覆盖, 缺失时放行不误杀">
               <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">主力净流入</span>
               <PostToggle checked={bf.post_main_inflow_positive} onChange={() => set('post_main_inflow_positive', !bf.post_main_inflow_positive)} />
               <span className="w-3 text-[10px] text-muted/60">{bf.post_main_inflow_positive ? '开' : '关'}</span>
-              <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">&gt;0 近似外盘&gt;内盘</span>
+              <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">当日主力净流入&gt;0 · 近似外盘&gt;内盘</span>
               <ApplyFieldButton label="主力净流入" keys={['post_main_inflow_positive']} />
             </div>
 
-            <div className="flex items-center gap-1.5" title="信号次日收阳且收盘 ≥ 信号日最高价">
-              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">站稳新高</span>
+            <div className="flex items-center gap-1.5" title="信号次日收阳 (close>open) 且收盘 ≥ 信号日收盘价">
+              <span className="w-[68px] shrink-0 text-right text-[11px] leading-4 text-secondary">站稳</span>
               <PostToggle checked={bf.post_stand_firm} onChange={() => set('post_stand_firm', !bf.post_stand_firm)} />
               <span className="w-3 text-[10px] text-muted/60">{bf.post_stand_firm ? '开' : '关'}</span>
-              <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">次日阳线且破信号日高</span>
-              <ApplyFieldButton label="站稳新高" keys={['post_stand_firm']} />
+              <span className="min-w-0 flex-1 truncate text-[10px] text-muted/70">次日阳线且收≥信号日收盘</span>
+              <ApplyFieldButton label="站稳" keys={['post_stand_firm']} />
             </div>
           </div>
         </div>

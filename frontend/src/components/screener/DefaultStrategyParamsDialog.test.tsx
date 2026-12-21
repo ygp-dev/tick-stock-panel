@@ -97,6 +97,27 @@ it('save persists to localStorage and closes', async () => {
   expect(loadDefaultBasicFilter().price_min).toBe(3)
 })
 
+it('migrates legacy 5% near-bias default and dropped post filters on load', () => {
+  storage.defaultStrategyBasicFilter.set({
+    ...BUILTIN_DEFAULT_BASIC_FILTER,
+    post_near_bias_max: 0.05,
+    post_turnover_enabled: true,
+    post_turnover_min: 3,
+    post_turnover_max: 15,
+    post_inst_rating_buy: true,
+  } as never)
+
+  const loaded = loadDefaultBasicFilter() as Record<string, any>
+  expect(loaded.post_near_bias_max).toBe(0.03)
+  expect(loaded.post_turnover_enabled).toBeUndefined()
+  expect(loaded.post_turnover_min).toBeUndefined()
+  expect(loaded.post_turnover_max).toBeUndefined()
+  expect(loaded.post_inst_rating_buy).toBeUndefined()
+  // 非旧默认值 (用户显式设置) 保持不动
+  storage.defaultStrategyBasicFilter.set({ ...BUILTIN_DEFAULT_BASIC_FILTER, post_near_bias_max: 0.04 })
+  expect(loadDefaultBasicFilter().post_near_bias_max).toBe(0.04)
+})
+
 it('reset restores builtin defaults', async () => {
   storage.defaultStrategyBasicFilter.set({ ...BUILTIN_DEFAULT_BASIC_FILTER, price_min: 100 })
   await render({ show: true })
@@ -180,9 +201,21 @@ it('apply requires confirm, then patches every strategy with current values', as
   expect(params.post_quarter_low_max).toBe(0.3)
   expect(params.post_interval_gain_max).toBe(0.2)
   expect(params.post_interval_days).toBe(20)
-  expect(params.post_turnover_min).toBe(3)
-  expect(params.post_turnover_max).toBe(15)
+  // 已下线条件不再写入任何参数包
+  expect(params.post_turnover_enabled).toBeUndefined()
+  expect(params.post_turnover_min).toBeUndefined()
+  expect(params.post_turnover_max).toBeUndefined()
+  expect(params.post_inst_rating_buy).toBeUndefined()
   expect((basicOnly as Record<string, any>).post_turnover_min).toBeUndefined()
+  // 第1条量价均线形态阈值同属策略 params
+  expect(params.post_volume_window_days).toBe(30)
+  expect(params.post_red_volume_ratio).toBe(1)
+  expect(params.post_consec_yang_min).toBe(2)
+  expect(params.post_consec_yang_max).toBe(3)
+  expect(params.post_near_bias_max).toBe(0.03)
+  expect(params.post_ma25_far_ratio).toBe(0.9)
+  expect(params.post_ma25_ma120_band).toBe(0.03)
+  expect(params.post_macd_fresh_days).toBe(10)
   // 应用即所见: 同时存为默认配置
   expect(storage.defaultStrategyBasicFilter.get(null)?.price_min).toBe(3)
 })
@@ -212,6 +245,30 @@ it('single-field 应用 for 选后审 writes only params (switch + threshold)', 
   const saved = storage.defaultStrategyBasicFilter.get(null)!
   expect(saved.post_quarter_low_enabled).toBe(true)
   expect(saved.post_quarter_low_max).toBeCloseTo(0.25)
+})
+
+it('single-field 应用 for 量价形态阈值 writes only params', async () => {
+  await render({ show: true })
+  const apply = container.querySelector<HTMLButtonElement>('button[title="把「形态阈值」当前值应用到全部股票策略"]')!
+  expect(apply).toBeTruthy()
+  await act(async () => { apply.click() })
+  await act(async () => {})
+
+  expect(mockPatchConfig).toHaveBeenCalledTimes(2)
+  for (const call of mockPatchConfig.mock.calls) {
+    expect(call[1]).toEqual({
+      params: {
+        post_volume_window_days: 30,
+        post_red_volume_ratio: 1,
+        post_consec_yang_min: 2,
+        post_consec_yang_max: 3,
+        post_near_bias_max: 0.03,
+        post_ma25_far_ratio: 0.9,
+        post_ma25_ma120_band: 0.03,
+        post_macd_fresh_days: 10,
+      },
+    })
+  }
 })
 
 it('single-field 应用 for 乖离角 only patches strategy params, not basic_filter', async () => {
